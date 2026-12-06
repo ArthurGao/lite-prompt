@@ -1,0 +1,446 @@
+# lite-prompt — Design
+
+Status: **design approved by the owner (2026-12-07)**. No code yet. Stage plan in §15.
+
+## 1. What it is and why
+
+lite-prompt is a **read-only viewer for the AI prompts kept in a git repository**. You open one repository — a
+GitHub repo (`ArthurGao/lite-rag`) or a local clone (`../lite-rag`) — and it finds the prompt files, reads their
+history from git, and serves a local web page where you can:
+
+- list every prompt in the repo,
+- see each prompt's versions (one per change that reached the main line), with message, author, date and the
+  release tags that contain it,
+- read any version, and
+- compare **any two versions** (not only neighbours), with a diff built for prose, plus what changed in the
+  template's variables and its size in tokens.
+
+Why: in this workspace prompts already live in git next to the code that uses them (lite-rag
+`src/lite_rag/prompts/*.j2`, lite-mem `src/lite_mem/prompts/*.j2`, lite-eval `backend/src/lite_eval/prompts/`,
+llm-steward `backend/src/llm_steward/prompts/`, lite-cache `src/lite_cache/verifier_prompt_v*.txt`). Git already
+records every version and every change is reviewed with the code; what is missing is a comfortable way to *look*
+at a prompt's history. `git log -p` shows line diffs, which mark a whole paragraph changed when one word moved,
+says nothing about a `{{ variable }}` a caller must now pass, and is awkward for "what changed between the
+released version and today". lite-prompt adds that view and nothing else.
+
+Owner decisions (2026-12-07):
+
+- One repository at a time; **read-only** (editing stays in the IDE and git, so prompts keep being reviewed with
+  code).
+- The feature set in §2 as proposed.
+- **Entry: both a GitHub repo and a local path** (§6).
+- **A version is a change that reached the main line** (first-parent history, §8).
+- **Look: A · Console** — light, dense, the lite-eval Viewer's family (§14; mockups in the artifact
+  "lite-prompt — style options").
+- **GitHub repo `ArthurGao/lite-prompt`, public**, created in P0 with CI.
+
+## 2. Goals, non-goals, anti-goals
+
+### Goals
+
+| # | Goal | Stage |
+| --- | --- | --- |
+| G1 | Open a repo from a local path (CLI or home page) | P1 |
+| G2 | Open a repo from GitHub (`owner/repo` or its URL): cloned into lite-prompt's cache, refreshed on demand | P3 |
+| G3 | Find the prompt files of the repo (default rules, overridable per repo) | P1 |
+| G4 | Each prompt's version history on the main line, following renames | P1 |
+| G5 | Read any version's full text | P1 |
+| G6 | Release marks: which tags (configurable pattern) contain which version | P1 |
+| G7 | Diff any two versions: line diff with **word-level highlights** inside changed lines (CJK-aware) | P2 |
+| G8 | Compare two *different* prompt files (lite-cache's `verifier_prompt_v1.txt` vs `_v2.txt`) | P2 |
+| G9 | Template variable diff: variables and attributes added / removed, includes | P2 |
+| G10 | Token estimate per version and its change | P2 |
+| G11 | Uncommitted edits shown as a "working copy" pseudo-version (local paths only) | P3 |
+| G12 | Home page: open box + recently opened repos | P3 |
+| G13 | Expand a merge version into the branch commits behind it | P4 |
+
+### Later (each needs the owner's go-ahead)
+
+- Render a template with sample variables and diff the rendered text.
+- Link versions to lite-eval runs (lite-eval records `prompt_version`): "did this change make scores better".
+- Branch picker in the UI (P0–P4: the ref is chosen when the repo is opened).
+- Placeholder syntaxes other than Jinja2 (`{name}` for `str.format`, `$name`).
+
+### Non-goals
+
+- **Editing, committing, opening PRs.** Read-only, decided by the owner.
+- Comparing prompts across two repositories.
+- Prompts embedded in code as string literals (glassdesk's `agent.py`). Only files.
+- Serving prompts to applications at runtime (no Langfuse-style fetch API).
+- Calling any model. lite-prompt has no lite-model dependency.
+- Git hosts other than GitHub for remote sources (a local clone of anything still works).
+
+### Anti-goals (would make it a failure even if it works)
+
+- It writes to **the user's** repository in any way (index, refs, config, hooks, lock files). Cache clones under
+  `~/.cache/lite-prompt/` are lite-prompt's own and are the only repos it fetches into.
+- A diff that says "changed" for a whole paragraph when one word changed, or hides a whitespace-only change.
+- An API that can be made to read a file outside the prompt set, run an arbitrary `git` argument, or clone an
+  arbitrary URL.
+- A token number shown as exact when it is an estimate.
+- Work-in-progress commits from a feature branch numbered as versions (the owner chose main-line versions).
+
+## 3. Constraints
+
+- Workspace conventions: Python 3.12 + uv (backend), Node 22 + pnpm 10 (frontend), English for docs and code-facing
+  text, Conventional Commits, stage close-out (simplify → Codex review → fixes → re-run checks).
+- The stack and look mirror lite-eval's Viewer (FastAPI, React + Vite + TS, TanStack Router + Query, Tailwind 4,
+  Radix, OpenAPI-generated client). Nothing imports lite-eval; the pieces worth sharing (loopback guard, write
+  token) are copied with a pointer to their origin.
+- Loopback only. Ports: **8780** viewer (API + built SPA), **8781** Vite dev, **8782** Playwright e2e backend.
+  Registered in `KB/global/machine/ports.md` in P0.
+- Git is the system `git` (≥ 2.40; machine has 2.55), invoked as a subprocess with an argument list, never a shell.
+- Tests never touch the network: history tests build throwaway repos under `tmp_path`; clone tests clone from a
+  local bare repo through a test-only base URL (§12).
+- Public repository, Apache-2.0 licence (as lite-eval). No customer material, real names or keys in fixtures.
+
+## 4. Approaches considered
+
+| | A. git CLI on a clone (**chosen**) | B. GitHub REST/GraphQL API | C. Static site generated in CI |
+| --- | --- | --- | --- |
+| How | backend runs `git log` / `cat-file` on a local clone; a GitHub source is cloned into a cache first | backend calls api.github.com per file / commit | a script renders every version and diff to HTML, published to Pages |
+| Pros | fast, offline after clone, private repos via the user's own git credentials, sees uncommitted edits, any ref | no clone | no server |
+| Cons | first open of a GitHub repo waits for a clone (partial clone, blobs on demand) | token, rate limits (`/commits?path=` paginates per file), no working copy, slow for "any two versions" | any-two-versions compare needs n² pages or a JS diff engine; no working copy; the owner asked for backend + frontend |
+
+A covers both entry kinds with one code path (a GitHub source is just a clone lite-prompt owns). Also rejected:
+libgit2 bindings (`pygit2`) — the CLI is installed everywhere, its rename detection (`-M`) is the reference
+behaviour, and the call count per page is small.
+
+## 5. Concepts
+
+| Term | Meaning |
+| --- | --- |
+| Source | What the user typed: a local path, or a GitHub `owner/repo` / `https://github.com/owner/repo[.git]` |
+| Repo | The opened git repository: the local clone itself, or lite-prompt's cache clone of a GitHub source. `repo_id` = first 12 hex of sha256 of the canonical source |
+| Ref | The commit-ish whose history is shown; local: `HEAD` (or `--ref`); GitHub: the remote's default branch (`origin/HEAD`). Re-resolved to a sha on every request |
+| Prompt | A tracked text file at the ref sha that matches the discovery rules (§7); identified by its path at the ref |
+| Main line | The ref's first-parent chain |
+| Version | A commit on the main line whose diff against its first parent changed the prompt's blob (§8). Identified by sha; numbered `v1` (oldest) … `vN` |
+| Blob | The git blob sha of a version's content (equal text ⇒ equal blob) |
+| Mark | A tag matching `tag_pattern`, shown on the version it contains (§8) |
+| Working copy | Pseudo-version `WORKTREE`: uncommitted on-disk edits of a prompt (local sources, ref = checked-out `HEAD`) |
+
+Version numbers are positions, not identities: a rewrite of history renumbers them. URLs and the API use shas.
+
+## 6. Opening a repository
+
+Two ways in, same result (a `repo_id` the rest of the API is scoped to):
+
+- **CLI**: `liteprompt view [SOURCE] [--ref REF] [--port 8780]`. With a source, the browser opens straight on that
+  repo; without one, on the home page.
+- **Home page** (G12): one input that accepts a local path or a GitHub source, plus the recently opened repos
+  (`~/.cache/lite-prompt/recent.json`: source, repo_id, last opened; at most 20).
+
+**Local path**: resolved to an absolute path; must be inside a git work tree (`git rev-parse --show-toplevel`);
+the top level is the repo. Ref default `HEAD`.
+
+**GitHub source**: parsed strictly — `^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})/[A-Za-z0-9._-]{1,100}$` after stripping an
+optional `https://github.com/` prefix and `.git` suffix. lite-prompt **builds** the clone URL itself
+(`https://github.com/<owner>/<repo>.git`); the user's text is never passed to git as a URL.
+
+- First open: `git clone --filter=blob:none --no-checkout <url> ~/.cache/lite-prompt/repos/github.com/<owner>/<repo>`
+  (partial clone: commits and trees now, blobs fetched on demand when a version is read). Progress is reported to
+  the page (the open call returns `cloning`; the page polls `GET /api/repos/{id}`).
+- Refresh (button, and on open when older than 10 minutes): `git fetch --prune origin` in the cache clone, then
+  `git remote set-head origin --auto`.
+- Credentials: whatever the user's git already uses for `https://github.com` (credential helper / `gh auth`).
+  `GIT_TERMINAL_PROMPT=0`, so a private repo without credentials fails with a clear message instead of hanging.
+- Transport is restricted with `GIT_ALLOW_PROTOCOL=https` (tests: `file`, §12).
+- No working copy for GitHub sources (there is no checkout).
+
+Only one clone or fetch runs per repo at a time (a lock per cache dir); a second request waits for it.
+
+## 7. Discovery
+
+A prompt is a file that is **tracked at the ref sha**, matches an include glob, matches no exclude glob, has an
+extension in `extensions`, is text (no NUL byte in the first 8 KB) and is at most 1 MB.
+
+Defaults:
+
+```toml
+include = ["**/prompts/**"]
+exclude = ["**/.venv/**", "**/node_modules/**", "**/__pycache__/**"]
+extensions = [".j2", ".jinja", ".jinja2", ".md", ".markdown", ".txt", ".prompt", ".tmpl",
+              ".yaml", ".yml", ".json", ".toml", ".xml"]
+tag_pattern = "v*"
+```
+
+The extension list keeps `prompts/__init__.py` (lite-rag's filter code) out by default. A repo overrides any key
+in `.lite-prompt.toml` at its root, read **at the ref sha** (`git cat-file`, never the working tree); the CLI may
+override for a local source (`--include`, `--exclude`, `--tag-pattern`; CLI wins). For lite-cache:
+`include = ["src/lite_cache/verifier_prompt_*.txt"]`. A config that fails validation is reported on the page
+(file, message) and the defaults are used.
+
+The list comes from `git ls-tree -r -z --long <sha>` (path, blob, size in one call), filtered in Python (glob
+matching with `**` segments in `discovery.py`, tested against a table of paths); the NUL check reads the
+candidates' blobs through one `git cat-file --batch` process.
+
+The prompt list shows, per prompt: path, number of versions, date of the last change, latest mark, and a
+"modified" badge when the working copy differs.
+
+## 8. History
+
+### 8.1 Versions: one main-line pass per ref sha
+
+All prompts' histories come from **one** pass over the main line, cached per ref sha:
+
+```
+git log --first-parent --diff-merges=first-parent -M --raw -z --no-abbrev \
+        --format=%x1e%H%x1f%P%x1f%an%x1f%aI%x1f%s <sha>
+```
+
+- `--first-parent` walks only the main line; `--diff-merges=first-parent` gives every merge's diff against its
+  first parent, so **a merged PR is exactly one version** when it changed the prompt. An "evil merge" (content
+  differing from both parents) is a version; a side change discarded by `merge -s ours` is not (no diff against
+  the first parent).
+- `--raw` gives, per changed file, old and new blob sha and status (`A`, `M`, `D`, `R<score>`, `T`); `-M` detects
+  renames. No `--follow` (a single-path heuristic that misbehaves on non-linear history).
+- The walk goes newest → oldest, tracking each current prompt path backwards: `M` → a version (new blob);
+  `R old→new` → a version if the blob changed (score < 100), and the tracked path becomes `old` for older commits;
+  `A` → the first version, history ends there; `T` (type change) or a mode-only change → not a version.
+- **Delete and re-add at the same path**: walking backwards, the re-add (`A`) ends the history, so a prompt's
+  history starts at its most recent addition. The page says "history starts at <sha> (added)". Earlier, unrelated
+  content at that path is not shown.
+- Cost: one subprocess, O(main-line commits × changed files). The parsed index (for every prompt: list of
+  `(sha, path_at_sha, blob, author, date, subject, is_merge)`) is cached per ref sha (LRU, 8 entries). For very
+  large repos the pass can be limited to the prompt directories once discovery has run (pathspec = the parents of
+  the discovered paths plus their rename sources) — an optimisation left to the builder, guarded by the same tests.
+
+### 8.2 Content
+
+Content is read with one long-lived `git cat-file --batch` process per request (input: blob shas from the index).
+In a partial clone, `cat-file` fetches missing blobs on demand; that is a write to lite-prompt's own cache clone
+only.
+
+### 8.3 Marks (release tags)
+
+`git for-each-ref --format=%(refname:short)%00%(objectname)%00%(*objectname) refs/tags/` filtered by
+`tag_pattern`; the peeled commit is used for annotated tags. For each tag commit `T` reachable from the ref:
+
+1. The mark goes on the newest version `V` of the prompt such that `V` is an ancestor of `T`
+   (`git merge-base --is-ancestor`; versions are ordered on the main line, so a binary search needs ≈ log₂ N calls).
+2. If the prompt's blob in `T` (`git cat-file --batch-check` on `T:<path at V>`) differs from `V`'s blob — the tag
+   was cut on a branch that changed the prompt — the mark says "tag differs from v<N>".
+3. No version is an ancestor of `T`: the tag predates the prompt; no mark.
+
+Tags not reachable from the ref are ignored. Marks are computed once per (ref sha, prompt) and cached.
+
+### 8.4 Working copy (G11)
+
+Only for local sources whose ref resolves to the checked-out `HEAD`.
+`git status --porcelain=v2 -z --untracked-files=no -- <prompt paths>` (with `GIT_OPTIONAL_LOCKS=0`, so no index
+refresh is written) lists modified and deleted prompts; it applies the repo's own eol / filter configuration, so a
+clean `git status` never shows "modified". A modified prompt gets a `WORKTREE` version on top (content read from
+disk); a deleted one is shown as "deleted in working copy".
+
+### 8.5 Merge expansion (G13, P4)
+
+On request, a merge version lists the branch commits that changed the prompt:
+`git log --format=… <merge>^1..<merge>^2 -- <path at merge>`. They are shown under the merge, not numbered, and can
+be opened and compared like versions.
+
+### 8.6 Read-only and bounded git
+
+Every call: argument list, `--no-pager`, `-c core.quotepath=off`, `GIT_OPTIONAL_LOCKS=0`,
+`GIT_TERMINAL_PROMPT=0`, `GIT_ALLOW_PROTOCOL=https`, a timeout (10 s; clone and fetch 300 s). For the user's local
+repos lite-prompt runs no command that writes; `clone` / `fetch` / `remote set-head` run only in its cache clones.
+
+## 9. Diff
+
+Computed in the backend (testable, one implementation); the frontend only renders.
+
+Input: two sides, each `(path, rev)` where `rev` is a version sha of that path or `WORKTREE`. Default UI: same
+path, previous version vs selected version; any two versions, and two different prompts (G8), selectable.
+
+Algorithm (`diff.py`, pure functions, no git):
+
+1. Normalise newlines (`\r\n` → `\n`) for comparison; flag `newline_style_changed` if they differ.
+2. **Line level**: `difflib.SequenceMatcher(None, a_lines, b_lines, autojunk=False)` opcodes.
+3. **Word level** inside each `replace` block: tokenise both blocks and run SequenceMatcher on tokens. Tokens: a run
+   of word characters (`\w+`: Latin, digits, `_`) except CJK, **each CJK ideograph / kana / hangul character on its
+   own** (Chinese prompts have no spaces; a run would make every change whole-sentence), a run of whitespace, and
+   every other character alone. Spans map back to lines so the UI can highlight inside each line. When the
+   replaced blocks are very unequal (similarity ratio < 0.3), the block is shown as plain delete + insert without
+   inline highlights.
+4. Whitespace-only changes are kept and flagged per line (`whitespace_only: true`), never hidden; the UI dims them.
+5. Hunks with `context` lines (default 3; `context=-1` returns the full file).
+6. Summary: lines added / removed / changed, words added / removed.
+
+Response shape (pydantic, OpenAPI):
+
+```
+Diff { left: Side, right: Side, summary: DiffSummary, newline_style_changed, inline_skipped, hunks: [Hunk],
+       variables: VariableDiff, tokens: TokenDelta }
+Hunk { left_start, left_len, right_start, right_len, lines: [DiffLine] }
+DiffLine { kind: "equal"|"delete"|"insert", left_no?, right_no?, text,
+           spans?: [Span{start, end, kind:"equal"|"delete"|"insert"}], whitespace_only }
+```
+
+Size bound: a file over 1 MB is not a prompt (§7); the token-level pass is skipped (`inline_skipped`) when a replace
+block exceeds 2 000 lines or 50 000 tokens.
+
+Views: **side by side** (default) and **unified**, toggled; deep-linkable (`/compare?left=…&right=…`).
+
+## 10. Template variables (G9)
+
+For files whose extension is `.j2`, `.jinja`, `.jinja2`, or that contain `{{` / `{%`: parse each side with
+`jinja2.Environment().parse()` and walk the AST with lite-prompt's own visitor. **No code generation**: Jinja's
+`meta.find_undeclared_variables` runs the code generator, which raises `TemplateAssertionError` on a filter the bare
+environment does not know — lite-rag's prompts use `| material(tag)` and `| attribute`, so it would fail on the
+first target repo. `parse()` does not resolve filters, tests or globals.
+
+The visitor reports:
+
+- **variables**: names loaded (`Name` with ctx `load`) that are not bound inside the template — `for` targets,
+  `set`, `with`, macro arguments and `loop` are bound;
+- **attributes**: dotted chains on variables (`question.text`); a chain on a loop variable is reported against its
+  iterable (`for hit in hits` + `hit.title` → `hits[].title`), so a new attribute a caller must provide shows as a
+  change;
+- **references**: `include` / `import` / `from … import` / `extends` with a constant name; a non-constant one is
+  reported as "dynamic include";
+- **filters used**, as information (a new custom filter means the host must register it).
+
+Diff result: `added`, `removed`, `unchanged` per category. A side that fails to parse (syntax error, or an
+extension tag such as `{% trans %}` that a bare environment does not know) reports the error (line, message) instead
+of variables; the text diff still works. A global the host registers (lite-rag's `context`) appears as a variable —
+correct from the template's point of view, documented in the UI tooltip.
+
+## 11. Token estimate (G10)
+
+Shown per version and as a delta in the diff header, labelled **"≈ tokens (o200k)"**, always as an estimate: a
+template's source is not what a model receives (variables unrendered, blocks unexpanded).
+
+Counter: `tiktoken` with the `o200k_base` encoding (reasonable on CJK). tiktoken downloads the encoding file on first
+use; the backend sets `TIKTOKEN_CACHE_DIR` to `~/.cache/lite-prompt/tiktoken`, and when the file is missing and the
+download fails it shows "—" with a reason instead of failing the page. A `Counter` protocol keeps it swappable; tests
+use a deterministic fake counter and never download.
+
+Considered: lite-context's `CharEstimate` (no dependencies, but characters / 3.5 is far off for Chinese text); a
+vendor `count_tokens` call (network, cost, model-specific — rejected for a viewer).
+
+## 12. API
+
+FastAPI, JSON, under `/api`. The OpenAPI spec is the only backend/frontend contract (`backend/openapi.json`,
+committed, checked in pytest).
+
+| Endpoint | Returns |
+| --- | --- |
+| `GET /api/repos` | recently opened repos |
+| `POST /api/repos` `{source, ref?}` | opens (or starts cloning) a repo; returns `{repo_id, state: ready|cloning|error}` |
+| `GET /api/repos/{repo_id}` | source, kind (local / github), ref, resolved sha, branch, state (cloning progress / error), worktree mode, config in effect and where it came from, last fetch time |
+| `POST /api/repos/{repo_id}/refresh` | GitHub sources: fetch; local: re-resolve the ref |
+| `GET /api/repos/{repo_id}/prompts` | prompt list (§7) |
+| `GET /api/repos/{repo_id}/versions?path=` | versions newest first: sha, number, author, date, subject, is_merge, blob, path at that version, marks, tokens; plus `WORKTREE` if any |
+| `GET /api/repos/{repo_id}/content?path=&rev=` | text, blob, tokens, variables |
+| `GET /api/repos/{repo_id}/diff?left_path=&left_rev=&right_path=&right_rev=&context=` | §9 + §10 + token delta |
+| `GET /api/repos/{repo_id}/merge?path=&rev=` | P4: branch commits behind a merge version (§8.5) |
+
+A `repo_id` is valid only after the repo was opened in this process (or is in the recent list, which re-opens it).
+Paths are query parameters (they contain `/`).
+
+Errors: `{error: {code, message}}` with 400 (bad input), 404 (unknown repo / prompt / rev not in its history), 409
+(repo still cloning), 422 (not text), 502 (clone or fetch failed: message from git, credentials redacted), 504 (git
+timed out).
+
+## 13. Security
+
+lite-prompt runs on loopback for one user; the threats are a page on another site, and a crafted request reading or
+fetching more than it should.
+
+1. **Loopback only**: the server refuses to bind to a non-loopback address. A Host / Origin guard (adapted from
+   lite-eval `server/guard.py`, itself from llm-gateway) rejects non-loopback `Host` and non-loopback `Origin` (DNS
+   rebinding, cross-site reads). No CORS headers.
+2. **Writes need the page's token**: the two `POST`s (open, refresh) start subprocesses and network traffic, so they
+   require the viewer's own `Origin` and the per-process token the page was served with (`X-Lite-Prompt-Token`, as
+   lite-eval's `X-Lite-Eval-Token`), and a body of at most 4 KB.
+3. **Sources are parsed, never passed through**: a GitHub source must match the regex in §6 and lite-prompt builds
+   the URL; `GIT_ALLOW_PROTOCOL=https` blocks `ext::`, `file://` and other transports even if a URL slipped through.
+   The test suite's local bare repos are reached through `LITE_PROMPT_GITHUB_BASE` (a settings value read from the
+   environment at start, never from a request), which also widens the allowed protocols to `file` — only when set.
+4. **Allow-list, not path checks**: `path` must be a member of the discovered prompt set at the current ref sha (or a
+   historical path of one, as returned by `versions`). `rev` must be `WORKTREE` or a full hex sha that is in that
+   prompt's version list (or a merge expansion's list). Anything else is 404 before git runs, so no request can name
+   a file outside the set, a ref, or an option.
+5. **No shell, no option injection**: argument lists; paths always after `--`; revisions given to git are validated
+   shas, never ref names from a request.
+6. **Repo config**: `.lite-prompt.toml` is parsed with `tomllib` and validated by pydantic; globs and strings only.
+7. Prompt text is rendered by React as text (no `dangerouslySetInnerHTML`); prompts may contain HTML-looking content.
+8. Error messages from git are passed through a redactor (URLs with `user:token@` credentials are masked).
+
+## 14. Layout, stack and look
+
+```
+lite-prompt/
+  AGENTS.md  CLAUDE.md  README.md  LICENSE  .gitignore  .github/workflows/ci.yml
+  docs/lite-prompt-design.md
+  backend/
+    pyproject.toml             # uv; package lite_prompt; CLI liteprompt; deps: fastapi, starlette, uvicorn,
+                               # pydantic, pydantic-settings, typer, jinja2, tiktoken
+    src/lite_prompt/
+      config.py                # Settings (LITE_PROMPT_), RepoConfig (.lite-prompt.toml at the ref)
+      git.py                   # the only module that runs git: run(), CatFile batch, timeouts, env
+      sources.py               # parse a source, open / clone / fetch, cache dirs, recent list, per-repo lock
+      discovery.py             # rules → prompt set at a sha (§7)
+      history.py               # main-line index, versions, marks, worktree, merge expansion, caches (§8)
+      diff.py                  # §9, pure
+      template.py              # §10, pure
+      tokens.py                # Counter protocol, TiktokenCounter, FakeCounter (§11)
+      contracts.py             # pydantic response models
+      errors.py
+      server/  app.py guard.py run.py static/ (frontend build, gitignored, shipped in the wheel)
+      cli.py                   # `liteprompt view [SOURCE]`, `liteprompt list SOURCE`
+    scripts/dump_openapi.py  scripts/build_frontend.py  openapi.json
+    tests/  repo_builder.py  unit/  integration/  e2e/fixture_server.py
+  frontend/
+    package.json               # same stack and versions as lite-eval's Viewer
+    src/client/ (generated)  src/routes/  src/components/  src/lib/  src/styles.css
+    e2e/                       # Playwright on 8782 against backend tests/e2e/fixture_server.py
+```
+
+`liteprompt view` serves the built SPA, so using it needs no Node; `pnpm dev` proxies `/api` to 8780.
+
+**Look — A · Console** (owner's pick, 2026-12-07): the lite-eval Viewer's tokens (cool-grey canvas `#eef1f4`,
+surface `#fbfcfd`, ink `#111827`, rules `#e3e7ec`; dark variants from lite-eval's `DESIGN.md`), Inter 13 px for UI,
+JetBrains Mono 12 px for prompt text, shas and numbers. Three panes: prompts (220 px) · versions (270 px) · content
+or diff (rest). Diff colours follow lite-eval's worse / better pair so they survive colour blindness: **deletions
+orange** (line wash `#fbeee5`, word `#f6d2b8`), **insertions blue** (line wash `#e8f0fb`, word `#c9dcf7`); the left
+and right picks in the version list are tagged `L` (orange) and `R` (blue). The working-copy row and badge use
+lite-eval's warn amber. J / K move between versions. Mockup: artifact "lite-prompt — style options", board A.
+
+Pages:
+
+```
+Home        [ open: path or owner/repo ………………… ] [Open]   recent: lite-rag (github) 2h · lite-mem (local) 1d …
+Repo        header: lite-prompt · lite-rag · main · a1b2c3d · [refresh] · search
+            prompts pane │ versions pane (L / R picks, marks, WT row) │ content of one version, or the diff of L → R
+Compare     summary line (+1 line · 4 changed · +14 −4 words · vars + hits[].title · ≈ 412 → 443 tokens)
+            side by side ⇄ unified · whitespace dimmed · full file toggle
+```
+
+## 15. Stages and acceptance
+
+Each stage is a vertical slice and ends with the close-out (AGENTS.md Workflow): all checks green, every new test
+seen red once, `/simplify`, Codex review, fixes or written rejections, re-run, owner go-ahead, commit.
+
+| Stage | Scope | Acceptance |
+| --- | --- | --- |
+| **P0 Skeleton** | backend package + `liteprompt view` serving a placeholder SPA; guard + token; `GET /api/repos/{id}` for a local path given on the CLI; openapi dump + check; frontend scaffold (A · Console tokens) with generated client; Playwright wiring; LICENSE; public GitHub repo `ArthurGao/lite-prompt` + CI (backend checks, frontend checks, e2e); ports and project KB registered | ruff, mypy strict, pytest; `pnpm typecheck lint test build e2e`; guard tests (non-loopback bind refused, foreign Host / Origin 403, POST without token 403); `http://127.0.0.1:8780` shows the repo name and sha; CI green |
+| **P1 Prompts and versions (local)** | discovery (§7) incl. `.lite-prompt.toml`; main-line index, content, marks (§8.1–8.3); repo page: prompt list, version list, content view | discovery glob / extension table tests; integration on a scripted repo: create → edit ×3 → rename with edit → mode-only commit (not a version) → feature branch with 3 commits merged with `--no-ff` (one version, the merge) → `merge -s ours` of a branch that changed it (no version) → evil merge (a version) → delete + re-add (history starts at re-add) → annotated and lightweight tags, one cut on a branch that changed the prompt ("tag differs"); allow-list tests (path outside set, ref name, option-looking path → 404, no git call); read-only test (`.git/` byte- and mtime-identical after a full API walk); e2e: open → prompt → old version |
+| **P2 Diff** | §9, §10, §11; compare page (any two versions, two different prompts), side by side / unified | hand-written diff cases: one Latin word, one Chinese character in a sentence, whitespace-only line, moved paragraph, CRLF vs LF, empty side, unequal replace (no inline spans); template cases on lite-rag-shaped templates (custom filters parse), added / removed variable, new attribute on a loop variable, include added, dynamic include, `{% trans %}` parse error; token delta with the fake counter; e2e: pick v2 and v5 → highlights and variable chips |
+| **P3 GitHub sources, home, working copy** | §6 GitHub path (partial clone, refresh, lock, progress), home page with recent list, G11 working copy | clone and fetch tests against a local bare repo via `LITE_PROMPT_GITHUB_BASE`; source parser table (accepted / rejected, incl. `ext::`, `-u…`, `../`, `owner/repo.git`, full URL); concurrent open → one clone; private-repo failure surfaces as 502 with no prompt; worktree tests (modified, deleted, CRLF repo with `autocrlf` clean → not modified, ref ≠ HEAD → no WT); e2e: home → open fixture "GitHub" repo → prompt |
+| **P4 Polish and release** | merge expansion (G13); prompt search / filter; J / K; dark theme; README; wheel with the built SPA; whole-repo close-out | merge expansion tests; wheel installs into a clean venv and `liteprompt view` serves the SPA with no Node; e2e on the wheel's server |
+
+Stage record: appended here after each close-out (date, commits, Codex findings fixed / rejected with reason).
+
+## 16. Calls made by the designer (owner may override)
+
+- git CLI on a clone, for both entry kinds (§4); GitHub sources as partial clones in `~/.cache/lite-prompt/`.
+- Version mechanics: first-parent with merges diffed against their first parent; mode-only and type changes are not
+  versions; a delete + re-add starts a new history (§8.1).
+- Marks via ancestry on the main line, with "tag differs" when a branch tag changed the prompt (§8.3).
+- `WORKTREE` pseudo-version (G11) and cross-file compare (G8) as cheap extensions of the owner's ask.
+- tiktoken `o200k_base` as the token estimate (§11).
+- Default discovery: `**/prompts/**` with a text-extension allow-list; tag pattern `v*`.
+- CLI `liteprompt`, env prefix `LITE_PROMPT_`, ports 8780 / 8781 / 8782, Apache-2.0.
+- Not a library: nothing imports lite-prompt. Released as a GitHub Release wheel only if the owner wants it installed
+  outside the repo.

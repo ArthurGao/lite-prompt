@@ -1,0 +1,32 @@
+# macOS / editors
+.DS_Store
+.idea/
+*.swp
+
+# Claude Code files stay local (owner, 2026-12-07); AGENTS.md is the tracked guide.
+CLAUDE.md
+.claude/
+
+# Secrets: only .env.example is tracked
+.env*
+!.env.example
+!**/.env.example
+
+# Python (backend/)
+__pycache__/
+*.py[cod]
+.venv/
+*.egg-info/
+build/
+dist/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+backend/src/lite_prompt/server/static/
+
+# Node (frontend/)
+node_modules/
+test-results/
+playwright-report/
