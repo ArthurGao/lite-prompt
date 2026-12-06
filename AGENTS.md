@@ -36,7 +36,8 @@ If a change must contradict the design, update the design in the same change and
 
 ## Current stage
 
-**Design approved (2026-12-07).** Next: P0 skeleton (design §15).
+**P0 skeleton done (2026-12-07)**: viewer server, guard, CLI, Console SPA, e2e, CI (design §15 stage record).
+Next: P1 prompts and versions for local repos (design §15).
 
 ## Rules
 

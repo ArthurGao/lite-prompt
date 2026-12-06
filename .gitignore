@@ -30,3 +30,6 @@ backend/src/lite_prompt/server/static/
 node_modules/
 test-results/
 playwright-report/
+
+# Playwright e2e repo and fixture (frontend/playwright.config.ts)
+frontend/.e2e/

@@ -1,0 +1,60 @@
+[project]
+name = "lite-prompt"
+version = "0.0.1"
+description = "Read-only viewer for the AI prompts in a git repository: versions, word-level diffs, template variables"
+readme = "README.md"
+license = "Apache-2.0"
+requires-python = ">=3.12,<3.13"
+# An app, not a library (AGENTS.md rule 10): uv.lock pins exact versions and every run uses
+# `uv sync --locked`. Ranges here only say what the code is written against.
+dependencies = [
+    "fastapi>=0.133,<1",
+    # 1.2.0 is the first Starlette whose TestClient runs on httpx2 (one HTTP client per process).
+    "starlette>=1.2.0,<2",
+    "uvicorn>=0.32,<1",
+    "pydantic>=2.9,<3",
+    "typer>=0.19,<1",
+    # httpx2, not httpx: Starlette's TestClient and `liteprompt view --check` run on it.
+    "httpx2>=2.16,<3",
+]
+
+[project.scripts]
+liteprompt = "lite_prompt.cli:app"
+
+[dependency-groups]
+dev = [
+    "pytest==9.2.0",
+    "ruff==0.17.5",
+    "mypy==2.4.1",
+]
+
+[build-system]
+requires = ["hatchling==1.33.0"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build]
+# The viewer build is gitignored but must ship in the wheel and sdist (design §14).
+artifacts = ["src/lite_prompt/server/static/**"]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/lite_prompt"]
+
+[tool.ruff]
+line-length = 100
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "UP", "B", "ASYNC", "RUF", "TID"]
+# Full-width punctuation is intentional in Chinese test data.
+allowed-confusables = ["：", "（", "）", "！", "？", "，", "。", "、"]
+
+[tool.ruff.lint.flake8-tidy-imports.banned-api]
+"httpx".msg = "Use httpx2: Starlette's TestClient runs on it (one HTTP client per process)."
+
+[tool.mypy]
+strict = true
+plugins = ["pydantic.mypy"]
+files = ["src", "tests", "scripts"]
+mypy_path = "src"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

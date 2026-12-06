@@ -1,0 +1,106 @@
+@import 'tailwindcss';
+@import '@fontsource-variable/inter';
+@import '@fontsource/jetbrains-mono/400.css';
+@import '@fontsource/jetbrains-mono/500.css';
+
+/*
+ * Look: A · Console (design §14) — lite-eval Viewer's tokens (lite-eval/DESIGN.md). Colour does
+ * status work only. Diffs use lite-eval's worse / better pair, the Okabe-Ito orange / blue that
+ * survives colour blindness: deletions orange, insertions blue, never red / green. The fonts ship
+ * in the build, so the page needs no network.
+ */
+:root {
+  color-scheme: light dark;
+  --canvas: light-dark(#eef1f4, #0f1215);
+  --surface: light-dark(#fbfcfd, #15181c);
+  --raised: light-dark(#ffffff, #1b1f24);
+  --ink: light-dark(#111827, #e6e9ee);
+  --ink-2: light-dark(#4b5563, #b6bdc8);
+  --muted: light-dark(#6b7280, #8b94a3);
+  --rule: light-dark(#e3e7ec, #262b32);
+  --rule-strong: light-dark(#c9d0d8, #353c45);
+  --select: light-dark(#e3e8f0, #252c37);
+  --hover: light-dark(#f1f4f7, #1d2228);
+  --focus: light-dark(#3d4f7a, #8ea6d6);
+  --del-mark: light-dark(#c4560a, #d46a28);
+  --del-text: light-dark(#a8470a, #ee9a63);
+  --del-line: light-dark(#fbeee5, #2b1d14);
+  --del-word: light-dark(#f6d2b8, #5a3218);
+  --ins-mark: light-dark(#2a6fd0, #4d8fe6);
+  --ins-text: light-dark(#1f5cb0, #7db0f0);
+  --ins-line: light-dark(#e8f0fb, #14223a);
+  --ins-word: light-dark(#c9dcf7, #1f3a66);
+  --warn-mark: light-dark(#b7791f, #e0b04a);
+  --warn-text: light-dark(#8a5a12, #e8c06a);
+  --warn-wash: light-dark(#fbf3e2, #2a2312);
+}
+
+:root[data-theme='light'] {
+  color-scheme: light;
+}
+
+:root[data-theme='dark'] {
+  color-scheme: dark;
+}
+
+@theme inline {
+  --font-sans: 'Inter Variable', system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+  --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  --color-canvas: var(--canvas);
+  --color-surface: var(--surface);
+  --color-raised: var(--raised);
+  --color-ink: var(--ink);
+  --color-ink-2: var(--ink-2);
+  --color-muted: var(--muted);
+  --color-rule: var(--rule);
+  --color-rule-strong: var(--rule-strong);
+  --color-select: var(--select);
+  --color-hover: var(--hover);
+  --color-focus: var(--focus);
+  --color-del-mark: var(--del-mark);
+  --color-del-text: var(--del-text);
+  --color-del-line: var(--del-line);
+  --color-del-word: var(--del-word);
+  --color-ins-mark: var(--ins-mark);
+  --color-ins-text: var(--ins-text);
+  --color-ins-line: var(--ins-line);
+  --color-ins-word: var(--ins-word);
+  --color-warn-mark: var(--warn-mark);
+  --color-warn-text: var(--warn-text);
+  --color-warn-wash: var(--warn-wash);
+}
+
+@layer base {
+  html {
+    font-size: 13px;
+    background: var(--canvas);
+  }
+  body {
+    @apply bg-canvas font-sans text-ink antialiased;
+    line-height: 1.45;
+    font-variant-numeric: tabular-nums;
+  }
+  ::selection {
+    background: var(--select);
+    color: var(--ink);
+  }
+  :focus-visible {
+    outline: 2px solid var(--focus);
+    outline-offset: 1px;
+    border-radius: 2px;
+  }
+  @media (prefers-reduced-motion: reduce) {
+    *,
+    *::before,
+    *::after {
+      transition-duration: 0ms !important;
+      animation-duration: 0ms !important;
+    }
+  }
+}
+
+/* Prompt text, shas and numbers. */
+.mono {
+  font-family: var(--font-mono);
+  font-size: 12px;
+}

@@ -482,6 +482,33 @@ and remote sources are separate from the working copy.
 
 Stage record: appended here after each close-out (date, commits, Codex findings fixed / rejected with reason).
 
+#### P0 Skeleton — 2026-12-07
+
+Done: `lite_prompt` package (git runner, local sources, errors with status / code, redaction), FastAPI app behind
+the loopback guard, `liteprompt view [SOURCE] [--check]`, OpenAPI contract with a staleness test, A · Console SPA
+(home lists open repos), Playwright e2e on a scripted repo, CI (backend + frontend jobs). Checks: backend ruff,
+format, mypy strict, pytest 66 passed; frontend typecheck, lint, vitest 7 passed, Playwright 1 passed;
+`liteprompt view ../lite-rag --check` → `/` 200, `/api/health` 200. Plan: `docs/superpowers/plans/2026-12-07-p0-skeleton.md`.
+
+Changes from the plan (each a ledgered ruling): work on branch `p0-skeleton`; `Git.try_run` replaced by named
+lookups (`resolve_commit`, `current_branch`, `has_branch`) where exit 1 alone means "absent" — a broken git had
+read as "has no commits"; opening a directory git refuses is a 400 with git's first line (no stderr matching, any
+locale); bind-refusal tests go through `view --check` / `_viewer` after a mutation made the planned `serve()` test
+really listen on 0.0.0.0 (stopped at once); the e2e asserts an inline favicon (headless Chromium never requests
+`/favicon.ico`); `RepoDetail.path` dropped (equal to `source`).
+
+/simplify (reuse, simplification, efficiency, altitude): applied — shared test fakes and fixtures, one
+`base_url`, one error handler over `status` / `code` / `public()` with the guard serialising `ErrorBody`, 3 → 2
+git calls per repo request, unused code and four unused frontend dependencies removed, version read from package
+metadata. Deferred: a recent list that needs no git calls and the per-repo snapshot store (P1 / P4 design work),
+bulk history in `RepoBuilder` (P1 / P2), `RequestValidationError` → 400 envelope (P1, first route with query
+parameters).
+
+Codex review: 3 findings, all fixed red → green — repo-selecting git variables (`GIT_DIR`, `GIT_CONFIG_COUNT`, …,
+the list `git rev-parse --local-env-vars` prints) are dropped from the launching environment; a hung
+`git --version` is exit 2, not a traceback; the page shows the API's error message instead of an empty one.
+None rejected.
+
 ### Review records
 
 - **2026-12-07, builder check (subagent) of the first draft**: `--follow` misbehaves on merges; Jinja's

@@ -1,0 +1,45 @@
+"""The e2e backend for Playwright (frontend/playwright.config.ts): a scripted git repository under
+--root, its identity in --root/fixture.json (written before the server listens, so a healthy server
+implies the file exists), served with the built frontend on --port."""
+
+import argparse
+import json
+import os
+import shutil
+from pathlib import Path
+
+from lite_prompt.server.run import serve
+from lite_prompt.sources import Repos
+from tests.repo_builder import RepoBuilder
+
+
+def build(root: Path) -> Path:
+    if root.exists():
+        shutil.rmtree(root)
+    builder = RepoBuilder(root / "fixture-prompts")
+    builder.write("prompts/answer.j2", "You answer from the sources below.\n")
+    builder.commit("feat: answer prompt")
+    builder.write("prompts/answer.j2", "You answer only from the sources below.\n")
+    sha = builder.commit("fix: say only")
+    (root / "fixture.json").write_text(json.dumps({"name": builder.root.name, "sha": sha}))
+    return builder.root
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--root", type=Path, required=True)
+    parser.add_argument("--static", type=Path, required=True)
+    parser.add_argument("--port", type=int, required=True)
+    args = parser.parse_args()
+    # outside pytest: keep the owner's git config (signing, hooks, default branch) out, as
+    # tests/conftest.py does
+    os.environ["GIT_CONFIG_GLOBAL"] = os.devnull
+    os.environ["GIT_CONFIG_NOSYSTEM"] = "1"
+    repo = build(args.root)
+    repos = Repos()
+    repos.open_local(repo)
+    serve(repos, "127.0.0.1", args.port, args.static)
+
+
+if __name__ == "__main__":
+    main()
