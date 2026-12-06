@@ -1,6 +1,7 @@
 # lite-prompt — Design
 
-Status: **design approved by the owner (2026-12-07)**. No code yet. Stage plan in §15.
+Status: **design approved by the owner (2026-12-07)**, revised the same day after the Codex review of the whole
+plan (§15 review records). No code yet. Stage plan in §15.
 
 ## 1. What it is and why
 
@@ -40,25 +41,25 @@ Owner decisions (2026-12-07):
 
 | # | Goal | Stage |
 | --- | --- | --- |
-| G1 | Open a repo from a local path (CLI or home page) | P1 |
-| G2 | Open a repo from GitHub (`owner/repo` or its URL): cloned into lite-prompt's cache, refreshed on demand | P3 |
+| G1 | Open a repo from a local path (CLI; the home page's box in P4) | P1 |
+| G2 | Open a repo from GitHub (`owner/repo` or its URL): cloned into lite-prompt's cache, refreshed on demand | P4 |
 | G3 | Find the prompt files of the repo (default rules, overridable per repo) | P1 |
 | G4 | Each prompt's version history on the main line, following renames | P1 |
 | G5 | Read any version's full text | P1 |
-| G6 | Release marks: which tags (configurable pattern) contain which version | P1 |
-| G7 | Diff any two versions: line diff with **word-level highlights** inside changed lines (CJK-aware) | P2 |
-| G8 | Compare two *different* prompt files (lite-cache's `verifier_prompt_v1.txt` vs `_v2.txt`) | P2 |
-| G9 | Template variable diff: variables and attributes added / removed, includes | P2 |
-| G10 | Token estimate per version and its change | P2 |
-| G11 | Uncommitted edits shown as a "working copy" pseudo-version (local paths only) | P3 |
-| G12 | Home page: open box + recently opened repos | P3 |
-| G13 | Expand a merge version into the branch commits behind it | P4 |
+| G6 | Release marks: which tags (configurable pattern) contain which version | P2 |
+| G7 | Diff any two versions: line diff with **word-level highlights** inside changed lines (CJK-aware) | P3 |
+| G8 | Compare two *different* prompt files (lite-cache's `verifier_prompt_v1.txt` vs `_v2.txt`) | P3 |
+| G9 | Template variable diff: variables and attributes added / removed, includes | P3 |
+| G10 | Token estimate per version and its change | P3 |
+| G11 | Uncommitted edits shown as a "working copy" pseudo-version (local paths only) | P2 |
+| G12 | Home page: open box + recently opened repos | P4 |
+| G13 | Expand a merge version into the branch commits behind it | P5 |
 
 ### Later (each needs the owner's go-ahead)
 
 - Render a template with sample variables and diff the rendered text.
 - Link versions to lite-eval runs (lite-eval records `prompt_version`): "did this change make scores better".
-- Branch picker in the UI (P0–P4: the ref is chosen when the repo is opened).
+- Branch picker in the UI (P0–P5: the ref is chosen when the repo is opened).
 - Placeholder syntaxes other than Jinja2 (`{name}` for `str.format`, `$name`).
 
 ### Non-goals
@@ -111,9 +112,10 @@ behaviour, and the call count per page is small.
 | Term | Meaning |
 | --- | --- |
 | Source | What the user typed: a local path, or a GitHub `owner/repo` / `https://github.com/owner/repo[.git]` |
-| Repo | The opened git repository: the local clone itself, or lite-prompt's cache clone of a GitHub source. `repo_id` = first 12 hex of sha256 of the canonical source |
-| Ref | The commit-ish whose history is shown; local: `HEAD` (or `--ref`); GitHub: the remote's default branch (`origin/HEAD`). Re-resolved to a sha on every request |
-| Prompt | A tracked text file at the ref sha that matches the discovery rules (§7); identified by its path at the ref |
+| Repo | The opened git repository: the local clone itself, or lite-prompt's cache clone of a GitHub source. `repo_id` = first 16 hex of sha256 of the canonical source; a second source with the same id is refused (never aliased) |
+| Ref | The commit-ish whose history is shown; local: `HEAD` (or `--ref`); GitHub: the remote's default branch (`origin/HEAD`) |
+| Snapshot | The ref resolved to a sha. `GET /api/repos/{id}` returns the current one; every history request names the snapshot it reads (`at=<sha>`), so a branch moving between two requests never mixes histories. The page moves to a newer snapshot only on refresh (and says when the ref has moved) |
+| Prompt | A tracked file at the snapshot that matches the discovery rules (§7); identified by its path at the snapshot |
 | Main line | The ref's first-parent chain |
 | Version | A commit on the main line whose diff against its first parent changed the prompt's blob (§8). Identified by sha; numbered `v1` (oldest) … `vN` |
 | Blob | The git blob sha of a version's content (equal text ⇒ equal blob) |
@@ -135,8 +137,10 @@ Two ways in, same result (a `repo_id` the rest of the API is scoped to):
 the top level is the repo. Ref default `HEAD`.
 
 **GitHub source**: parsed strictly — `^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})/[A-Za-z0-9._-]{1,100}$` after stripping an
-optional `https://github.com/` prefix and `.git` suffix. lite-prompt **builds** the clone URL itself
-(`https://github.com/<owner>/<repo>.git`); the user's text is never passed to git as a URL.
+optional `https://github.com/` prefix and `.git` suffix, and the repo name must not be `.` or `..`. The canonical
+source is lower-cased (GitHub names are case-insensitive), so `ArthurGao/Lite-Rag` and `arthurgao/lite-rag` are one
+repo. lite-prompt **builds** the clone URL itself (`https://github.com/<owner>/<repo>.git`); the user's text is never
+passed to git as a URL. The cache path is resolved and must stay under `~/.cache/lite-prompt/repos/github.com/`.
 
 - First open: `git clone --filter=blob:none --no-checkout <url> ~/.cache/lite-prompt/repos/github.com/<owner>/<repo>`
   (partial clone: commits and trees now, blobs fetched on demand when a version is read). Progress is reported to
@@ -152,8 +156,11 @@ Only one clone or fetch runs per repo at a time (a lock per cache dir); a second
 
 ## 7. Discovery
 
-A prompt is a file that is **tracked at the ref sha**, matches an include glob, matches no exclude glob, has an
-extension in `extensions`, is text (no NUL byte in the first 8 KB) and is at most 1 MB.
+A prompt is a file that is **tracked at the snapshot**, is a regular file (mode `100644` / `100755`, not a symlink
+or submodule), matches an include glob, matches no exclude glob and has an extension in `extensions`. Listing reads
+**no blob contents and no sizes** (on a partial clone either would download every prompt). Size and text are checked
+when a version is read: over 1 MB, or a NUL byte in the first 8 KB, makes that version unreadable (422 `too_large` /
+`not_text`), and the page says so instead of showing it.
 
 Defaults:
 
@@ -171,9 +178,10 @@ override for a local source (`--include`, `--exclude`, `--tag-pattern`; CLI wins
 `include = ["src/lite_cache/verifier_prompt_*.txt"]`. A config that fails validation is reported on the page
 (file, message) and the defaults are used.
 
-The list comes from `git ls-tree -r -z --long <sha>` (path, blob, size in one call), filtered in Python (glob
-matching with `**` segments in `discovery.py`, tested against a table of paths); the NUL check reads the
-candidates' blobs through one `git cat-file --batch` process.
+The list comes from `git ls-tree -r -z <sha>` (mode, type, blob and path in one call; **not** `--long`, whose sizes
+need the blobs), filtered in Python (glob matching with `**` segments in `discovery.py`, tested against a table of
+paths). A P4 test runs discovery on a blobless partial clone with `GIT_NO_LAZY_FETCH=1` set, which fails any call
+that would fetch a blob.
 
 The prompt list shows, per prompt: path, number of versions, date of the last change, latest mark, and a
 "modified" badge when the working copy differs.
@@ -189,6 +197,9 @@ git log --first-parent --diff-merges=first-parent -M --raw -z --no-abbrev \
         --format=%x1e%H%x1f%P%x1f%an%x1f%aI%x1f%s <sha>
 ```
 
+- Verified 2026-12-07 on git 2.55 with a scripted repo (create, edit, rename + edit, mode-only, `--no-ff` merge of
+  two branch commits, `merge -s ours`, evil merge, delete, re-add): the output below lists exactly the versions this
+  section describes.
 - `--first-parent` walks only the main line; `--diff-merges=first-parent` gives every merge's diff against its
   first parent, so **a merged PR is exactly one version** when it changed the prompt. An "evil merge" (content
   differing from both parents) is a version; a side change discarded by `merge -s ours` is not (no diff against
@@ -197,12 +208,13 @@ git log --first-parent --diff-merges=first-parent -M --raw -z --no-abbrev \
   renames. No `--follow` (a single-path heuristic that misbehaves on non-linear history).
 - The walk goes newest → oldest, tracking each current prompt path backwards: `M` → a version (new blob);
   `R old→new` → a version if the blob changed (score < 100), and the tracked path becomes `old` for older commits;
-  `A` → the first version, history ends there; `T` (type change) or a mode-only change → not a version.
+  `A` → the first version, history ends there; `T` (type change) or a mode-only change (`M` with equal old and new
+  blob) → not a version.
 - **Delete and re-add at the same path**: walking backwards, the re-add (`A`) ends the history, so a prompt's
   history starts at its most recent addition. The page says "history starts at <sha> (added)". Earlier, unrelated
   content at that path is not shown.
 - Cost: one subprocess, O(main-line commits × changed files). The parsed index (for every prompt: list of
-  `(sha, path_at_sha, blob, author, date, subject, is_merge)`) is cached per ref sha (LRU, 8 entries). For very
+  `(sha, path_at_sha, blob, author, date, subject, is_merge)`) is cached per snapshot (LRU, 8 entries). For very
   large repos the pass can be limited to the prompt directories once discovery has run (pathspec = the parents of
   the discovered paths plus their rename sources) — an optimisation left to the builder, guarded by the same tests.
 
@@ -215,25 +227,31 @@ only.
 ### 8.3 Marks (release tags)
 
 `git for-each-ref --format=%(refname:short)%00%(objectname)%00%(*objectname) refs/tags/` filtered by
-`tag_pattern`; the peeled commit is used for annotated tags. For each tag commit `T` reachable from the ref:
+`tag_pattern`; the peeled commit is used for annotated tags. Tags not reachable from the snapshot are ignored.
 
-1. The mark goes on the newest version `V` of the prompt such that `V` is an ancestor of `T`
-   (`git merge-base --is-ancestor`; versions are ordered on the main line, so a binary search needs ≈ log₂ N calls).
-2. If the prompt's blob in `T` (`git cat-file --batch-check` on `T:<path at V>`) differs from `V`'s blob — the tag
-   was cut on a branch that changed the prompt — the mark says "tag differs from v<N>".
-3. No version is an ancestor of `T`: the tag predates the prompt; no mark.
+Marks are computed **per tag, not per prompt**, once per snapshot:
 
-Tags not reachable from the ref are ignored. Marks are computed once per (ref sha, prompt) and cached.
+1. **Anchor**: for each tag commit `T`, the newest main-line commit `A(T)` that is an ancestor of `T`. If `T` is on
+   the main line (a set lookup in the index), `A(T) = T`; otherwise a binary search over the main-line order with
+   `git merge-base --is-ancestor` (≈ log₂ of the main-line length calls per off-line tag; tags on the main line,
+   the common case, cost nothing).
+2. **Per prompt, no subprocess**: the mark goes on the newest version at or before `A(T)` in main-line order; none
+   when the prompt's history starts after `A(T)`.
+3. **Tag differs**: for off-line tags only, one `git cat-file --batch-check` process answers `T:<path at that
+   version>` for every (tag, prompt) pair; a blob different from the version's means the tag was cut on a branch
+   that changed the prompt, and the mark says "tag differs from v<N>".
+
+Acceptance includes a timing bound on a synthetic repo (§15 P2).
 
 ### 8.4 Working copy (G11)
 
 Only for local sources whose ref resolves to the checked-out `HEAD`.
 `git status --porcelain=v2 -z --untracked-files=no -- <prompt paths>` (with `GIT_OPTIONAL_LOCKS=0`, so no index
-refresh is written) lists modified and deleted prompts; it applies the repo's own eol / filter configuration, so a
-clean `git status` never shows "modified". A modified prompt gets a `WORKTREE` version on top (content read from
+refresh is written, and `core.fsmonitor=false`, §8.6) lists modified and deleted prompts; it applies the repo's own
+eol / filter configuration, so a clean `git status` never shows "modified". A modified prompt gets a `WORKTREE` version on top (content read from
 disk); a deleted one is shown as "deleted in working copy".
 
-### 8.5 Merge expansion (G13, P4)
+### 8.5 Merge expansion (G13, P5)
 
 On request, a merge version lists the branch commits that changed the prompt:
 `git log --format=… <merge>^1..<merge>^2 -- <path at merge>`. They are shown under the merge, not numbered, and can
@@ -241,9 +259,25 @@ be opened and compared like versions.
 
 ### 8.6 Read-only and bounded git
 
-Every call: argument list, `--no-pager`, `-c core.quotepath=off`, `GIT_OPTIONAL_LOCKS=0`,
-`GIT_TERMINAL_PROMPT=0`, `GIT_ALLOW_PROTOCOL=https`, a timeout (10 s; clone and fetch 300 s). For the user's local
-repos lite-prompt runs no command that writes; `clone` / `fetch` / `remote set-head` run only in its cache clones.
+Every call: argument list, `--no-pager`, `-c core.quotepath=off`, `-c core.fsmonitor=false`,
+`GIT_OPTIONAL_LOCKS=0`, `GIT_TERMINAL_PROMPT=0`, `GIT_ALLOW_PROTOCOL=https`, a timeout (10 s; clone and fetch
+300 s). For the user's local repos lite-prompt runs no command that writes; `clone` / `fetch` / `remote set-head`
+run only in its cache clones.
+
+**Repository-configured commands.** A repo's own `.git/config` can name programs git runs (fsmonitor hooks, filter
+drivers, textconv, external diff, credential helpers). Policy:
+
+- *Local sources* are repos the user already runs git in, so lite-prompt runs nothing their own `git log` /
+  `git status` would not, and switches off what a read never needs: `core.fsmonitor=false` on every call,
+  `--no-ext-diff --no-textconv` on every diff-producing call, and only `cat-file --batch` (no `--filters`,
+  `--textconv`) for content. `git status` (§8.4) still applies the repo's eol and clean filters — that is what
+  makes "modified" agree with the user's own `git status`.
+- *GitHub sources* are lite-prompt's own clones: `.git/config` is written by `clone`, never copied from the remote;
+  a `.gitattributes` from the remote can name a filter but no driver exists for it, and the clone is never checked
+  out (no smudge).
+
+A fixture repo with a `core.fsmonitor` hook that writes a marker file is part of the P1 read-only test: the marker
+must never appear.
 
 ## 9. Diff
 
@@ -269,15 +303,18 @@ Algorithm (`diff.py`, pure functions, no git):
 Response shape (pydantic, OpenAPI):
 
 ```
-Diff { left: Side, right: Side, summary: DiffSummary, newline_style_changed, inline_skipped, hunks: [Hunk],
+Diff { left: Side, right: Side, summary: DiffSummary, newline_style_changed, coarse, inline_skipped, hunks: [Hunk],
        variables: VariableDiff, tokens: TokenDelta }
 Hunk { left_start, left_len, right_start, right_len, lines: [DiffLine] }
 DiffLine { kind: "equal"|"delete"|"insert", left_no?, right_no?, text,
            spans?: [Span{start, end, kind:"equal"|"delete"|"insert"}], whitespace_only }
 ```
 
-Size bound: a file over 1 MB is not a prompt (§7); the token-level pass is skipped (`inline_skipped`) when a replace
-block exceeds 2 000 lines or 50 000 tokens.
+Size bounds: a version over 1 MB is not read (§7). `SequenceMatcher(autojunk=False)` is quadratic on repetitive
+input, so the line-level pass uses `autojunk=False` only when both sides have at most 5 000 lines and switches to
+`autojunk=True` above that (flag `coarse: true`, shown in the UI); the token-level pass is skipped
+(`inline_skipped`) when a replace block exceeds 2 000 lines or 50 000 tokens. Acceptance includes a time bound on
+repetitive near-1 MB inputs (§15 P3).
 
 Views: **side by side** (default) and **unified**, toggled; deep-linkable (`/compare?left=…&right=…`).
 
@@ -327,20 +364,24 @@ committed, checked in pytest).
 | --- | --- |
 | `GET /api/repos` | recently opened repos |
 | `POST /api/repos` `{source, ref?}` | opens (or starts cloning) a repo; returns `{repo_id, state: ready|cloning|error}` |
-| `GET /api/repos/{repo_id}` | source, kind (local / github), ref, resolved sha, branch, state (cloning progress / error), worktree mode, config in effect and where it came from, last fetch time |
-| `POST /api/repos/{repo_id}/refresh` | GitHub sources: fetch; local: re-resolve the ref |
-| `GET /api/repos/{repo_id}/prompts` | prompt list (§7) |
-| `GET /api/repos/{repo_id}/versions?path=` | versions newest first: sha, number, author, date, subject, is_merge, blob, path at that version, marks, tokens; plus `WORKTREE` if any |
-| `GET /api/repos/{repo_id}/content?path=&rev=` | text, blob, tokens, variables |
-| `GET /api/repos/{repo_id}/diff?left_path=&left_rev=&right_path=&right_rev=&context=` | §9 + §10 + token delta |
-| `GET /api/repos/{repo_id}/merge?path=&rev=` | P4: branch commits behind a merge version (§8.5) |
+| `GET /api/repos/{repo_id}` | source, kind (local / github), ref, current snapshot `sha`, branch, state (cloning progress / error), worktree mode, config in effect and where it came from, last fetch time |
+| `POST /api/repos/{repo_id}/refresh` | GitHub sources: fetch; both: re-resolve the ref; returns the new snapshot |
+| `GET /api/repos/{repo_id}/prompts?at=` | prompt list (§7) at that snapshot |
+| `GET /api/repos/{repo_id}/versions?at=&path=` | versions newest first: sha, number, author, date, subject, is_merge, blob, path at that version, marks, tokens; plus `WORKTREE` if any |
+| `GET /api/repos/{repo_id}/content?at=&path=&rev=` | text, blob, tokens, variables |
+| `GET /api/repos/{repo_id}/diff?at=&left_path=&left_rev=&right_path=&right_rev=&context=` | §9 + §10 + token delta |
+| `GET /api/repos/{repo_id}/merge?at=&path=&rev=` | P5: branch commits behind a merge version (§8.5) |
 
 A `repo_id` is valid only after the repo was opened in this process (or is in the recent list, which re-opens it).
-Paths are query parameters (they contain `/`).
+`at` is required on history endpoints and must be a snapshot this process resolved for that repo (kept per repo,
+bounded); any other value is 404, so `at` can never name an arbitrary ref. Paths are query parameters (they
+contain `/`).
 
-Errors: `{error: {code, message}}` with 400 (bad input), 404 (unknown repo / prompt / rev not in its history), 409
-(repo still cloning), 422 (not text), 502 (clone or fetch failed: message from git, credentials redacted), 504 (git
-timed out).
+Errors: `{error: {code, message}}` with 400 (bad input), 404 (unknown repo / snapshot / prompt / rev not in its
+history), 409 (repo still cloning), 422 (`not_text` / `too_large`), 500 `git_error` (a local git command failed: the first line of
+its stderr, redacted), 502 (clone or fetch failed: a **mapped** message — "repository not found or no access",
+"authentication failed", "network unreachable", else "fetch failed" — never git's raw output), 504 (git timed out).
+Full stderr goes to the server log only, redacted.
 
 ## 13. Security
 
@@ -365,7 +406,13 @@ fetching more than it should.
    shas, never ref names from a request.
 6. **Repo config**: `.lite-prompt.toml` is parsed with `tomllib` and validated by pydantic; globs and strings only.
 7. Prompt text is rendered by React as text (no `dangerouslySetInnerHTML`); prompts may contain HTML-looking content.
-8. Error messages from git are passed through a redactor (URLs with `user:token@` credentials are masked).
+8. **Git output never reaches the page raw**: clone / fetch failures map to fixed messages (§12); other git errors
+   show one redacted stderr line (URLs with `user:token@` masked, any `token=` / `password=` / `Authorization` value
+   masked). P4 tests a credential helper that prints a fake secret: it appears in neither the API response nor the
+   log.
+9. **Repository-configured commands**: see §8.6 (fsmonitor off, no textconv / external diff / filters on content).
+10. **Cache paths**: a GitHub source's cache directory is built from the parsed owner and repo, resolved, and must
+    stay under the cache root; `.` / `..` names are refused before any path is built (§6).
 
 ## 14. Layout, stack and look
 
@@ -419,18 +466,36 @@ Compare     summary line (+1 line · 4 changed · +14 −4 words · vars + hits[
 
 ## 15. Stages and acceptance
 
-Each stage is a vertical slice and ends with the close-out (AGENTS.md Workflow): all checks green, every new test
-seen red once, `/simplify`, Codex review, fixes or written rejections, re-run, owner go-ahead, commit.
+Each stage is a vertical slice that ends usable, and ends with the close-out (AGENTS.md Workflow): all checks
+green, every new test seen red once, `/simplify`, Codex review, fixes or written rejections, re-run, owner
+go-ahead, commit. Split after the 2026-12-07 Codex review of the whole plan: history and marks are separate stages,
+and remote sources are separate from the working copy.
 
 | Stage | Scope | Acceptance |
 | --- | --- | --- |
-| **P0 Skeleton** | backend package + `liteprompt view` serving a placeholder SPA; guard + token; `GET /api/repos/{id}` for a local path given on the CLI; openapi dump + check; frontend scaffold (A · Console tokens) with generated client; Playwright wiring; LICENSE; public GitHub repo `ArthurGao/lite-prompt` + CI (backend checks, frontend checks, e2e); ports and project KB registered | ruff, mypy strict, pytest; `pnpm typecheck lint test build e2e`; guard tests (non-loopback bind refused, foreign Host / Origin 403, POST without token 403); `http://127.0.0.1:8780` shows the repo name and sha; CI green |
-| **P1 Prompts and versions (local)** | discovery (§7) incl. `.lite-prompt.toml`; main-line index, content, marks (§8.1–8.3); repo page: prompt list, version list, content view | discovery glob / extension table tests; integration on a scripted repo: create → edit ×3 → rename with edit → mode-only commit (not a version) → feature branch with 3 commits merged with `--no-ff` (one version, the merge) → `merge -s ours` of a branch that changed it (no version) → evil merge (a version) → delete + re-add (history starts at re-add) → annotated and lightweight tags, one cut on a branch that changed the prompt ("tag differs"); allow-list tests (path outside set, ref name, option-looking path → 404, no git call); read-only test (`.git/` byte- and mtime-identical after a full API walk); e2e: open → prompt → old version |
-| **P2 Diff** | §9, §10, §11; compare page (any two versions, two different prompts), side by side / unified | hand-written diff cases: one Latin word, one Chinese character in a sentence, whitespace-only line, moved paragraph, CRLF vs LF, empty side, unequal replace (no inline spans); template cases on lite-rag-shaped templates (custom filters parse), added / removed variable, new attribute on a loop variable, include added, dynamic include, `{% trans %}` parse error; token delta with the fake counter; e2e: pick v2 and v5 → highlights and variable chips |
-| **P3 GitHub sources, home, working copy** | §6 GitHub path (partial clone, refresh, lock, progress), home page with recent list, G11 working copy | clone and fetch tests against a local bare repo via `LITE_PROMPT_GITHUB_BASE`; source parser table (accepted / rejected, incl. `ext::`, `-u…`, `../`, `owner/repo.git`, full URL); concurrent open → one clone; private-repo failure surfaces as 502 with no prompt; worktree tests (modified, deleted, CRLF repo with `autocrlf` clean → not modified, ref ≠ HEAD → no WT); e2e: home → open fixture "GitHub" repo → prompt |
-| **P4 Polish and release** | merge expansion (G13); prompt search / filter; J / K; dark theme; README; wheel with the built SPA; whole-repo close-out | merge expansion tests; wheel installs into a clean venv and `liteprompt view` serves the SPA with no Node; e2e on the wheel's server |
+| **P0 Skeleton** | backend package + `liteprompt view` serving the SPA; guard + token; `GET /api/repos/{id}` for a local path given on the CLI; openapi dump + check; frontend scaffold (A · Console tokens) with generated client; Playwright wiring; LICENSE; CI; ports and project KB registered; then, as a separate gate, the public GitHub repo `ArthurGao/lite-prompt` | ruff, mypy strict, pytest; `pnpm typecheck lint test build e2e`; guard tests (non-loopback bind refused before binding, foreign Host / Origin 403, POST without token 403, chunked / understated bodies over 4 KB 413); `http://127.0.0.1:8780` shows the repo name, branch and sha; CI green after publishing. Plan: `docs/superpowers/plans/2026-12-07-p0-skeleton.md` |
+| **P1 Prompts and versions (local)** | discovery (§7) incl. `.lite-prompt.toml`; main-line index and content (§8.1, §8.2); snapshots (`at`); repo page: prompt list, version list, content view (not-text / too-large versions shown as such) | discovery glob / extension / mode table tests; integration on a scripted repo: create → edit ×3 → rename with edit → mode-only commit (not a version) → feature branch with 3 commits merged with `--no-ff` (one version, the merge) → `merge -s ours` of a branch that changed it (no version) → evil merge (a version) → delete + re-add (history starts at re-add); snapshot tests (a commit between two requests: the old `at` still answers, an unknown `at` 404); allow-list tests (path outside set, ref name, option-looking path, `at` not resolved by this process → 404, no git call); read-only test (`.git/` byte- and mtime-identical after a full API walk, and an fsmonitor hook fixture never runs); e2e: open → prompt → old version |
+| **P2 Marks and working copy** | release marks (§8.3); working copy (§8.4); "ref moved — refresh" notice | marks: annotated and lightweight tags on the main line, a tag cut on a branch that changed the prompt ("tag differs"), a tag before the prompt existed (no mark), a tag not reachable (ignored); timing: a synthetic repo with 5 000 main-line commits, 300 tags (50 off the main line) and 60 prompts computes all marks in under 3 s on the dev machine; worktree: modified, deleted, CRLF repo with `autocrlf` and a clean `git status` → not modified, ref ≠ HEAD → no WT row; e2e: tag chip on the right version, WT row on a modified prompt |
+| **P3 Diff** | §9, §10, §11; compare page (any two versions, two different prompts, WT vs HEAD), side by side / unified | hand-written diff cases: one Latin word, one Chinese character in a sentence, whitespace-only line, moved paragraph, CRLF vs LF, empty side, unequal replace (no inline spans); bounds: two repetitive near-1 MB inputs (10 000 identical lines with scattered edits) diff in under 2 s with `coarse: true`; template cases on lite-rag-shaped templates (custom filters parse), added / removed variable, new attribute on a loop variable, include added, dynamic include, `{% trans %}` parse error; token delta with the fake counter; e2e: pick v2 and v5 → highlights and variable chips |
+| **P4 GitHub sources and home** | §6 GitHub path (partial clone, refresh, per-repo lock, progress), home page with open box and recent list, local paths from the page | source parser table (accepted / rejected, incl. `owner/..`, `owner/.`, `ext::…`, `-u…`, `../x`, `owner/repo.git`, full URL, mixed case → one canonical id); cache path stays under the root; clone and fetch against a local bare repo via `LITE_PROMPT_GITHUB_BASE`; discovery on a blobless clone with `GIT_NO_LAZY_FETCH=1` (no blob fetched at list time); concurrent open → one clone; a credential helper printing a fake secret → secret in neither the 502 body nor the log; repo_id collision refused; e2e: home → open fixture "GitHub" repo → prompt |
+| **P5 Polish and release** | merge expansion (G13); prompt search / filter; J / K; dark theme; README; wheel with the built SPA; whole-repo close-out | merge expansion tests; wheel installs into a clean venv and `liteprompt view --check` serves the SPA with no Node; e2e on the wheel's server |
 
 Stage record: appended here after each close-out (date, commits, Codex findings fixed / rejected with reason).
+
+### Review records
+
+- **2026-12-07, builder check (subagent) of the first draft**: `--follow` misbehaves on merges; Jinja's
+  `find_undeclared_variables` fails on lite-rag's custom filters; default glob caught `__init__.py`; tag lookup
+  without rename handling; `hash-object` vs autocrlf. All fixed in §7, §8, §10.
+- **2026-12-07, Codex review of the P0 plan**: 7 findings (direct bind-refusal test, streamed-body 413 test, commit
+  identity via env, `GitError` → JSON 500, e2e `webServer` spelled out, GitHub publishing as its own gate, port-test
+  wording). All accepted into the P0 plan.
+- **2026-12-07, Codex review of the whole plan**: 9 findings, all accepted — hostile-repo policy (§8.6, §13.9),
+  `owner/..` cache escape (§6, §13.10), snapshots via `at` (§5, §12), no blob reads at list time (§7), marks per tag
+  with a timing bound (§8.3, P2), line-diff bound (§9, P3), mapped clone / fetch errors and redacted stderr (§12,
+  §13.8), P1 and P3 split into P1–P4, 16-hex `repo_id` with collision refusal (§5). Codex could not run git in its
+  read-only sandbox; the main-line log claims were verified separately on git 2.55 (§8.1). Found while applying
+  them: `ls-tree --long` reads blobs on a partial clone, so listing uses plain `ls-tree` (§7).
 
 ## 16. Calls made by the designer (owner may override)
 
@@ -441,6 +506,8 @@ Stage record: appended here after each close-out (date, commits, Codex findings 
 - `WORKTREE` pseudo-version (G11) and cross-file compare (G8) as cheap extensions of the owner's ask.
 - tiktoken `o200k_base` as the token estimate (§11).
 - Default discovery: `**/prompts/**` with a text-extension allow-list; tag pattern `v*`.
+- Snapshots: history requests name the sha they read (`at`); the page moves only on refresh (§5, §12).
+- `repo_id` = 16 hex of sha256 of the canonical source; GitHub sources lower-cased (§5, §6).
 - CLI `liteprompt`, env prefix `LITE_PROMPT_`, ports 8780 / 8781 / 8782, Apache-2.0.
 - Not a library: nothing imports lite-prompt. Released as a GitHub Release wheel only if the owner wants it installed
   outside the repo.

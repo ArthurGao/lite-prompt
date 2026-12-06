@@ -47,8 +47,9 @@ If a change must contradict the design, update the design in the same change and
 2. **`git.py` is the only module that runs git.** Argument lists only, never a shell; paths after `--`; revisions
    passed to git are validated shas, never user-supplied ref names; every call has a timeout. A GitHub source is
    parsed by `sources.py` and the clone URL is built by lite-prompt, never taken from the request (design §6, §13).
-3. **Allow-list at the API boundary** (design §13): a `path` must be in the discovered prompt set (or a historical
-   path of one), a `rev` must be `WORKTREE` or a sha in that prompt's version list. Unknown → 404 before any git call.
+3. **Allow-list at the API boundary** (design §13): `at` must be a snapshot this process resolved for the repo, a
+   `path` must be in the discovered prompt set (or a historical path of one), a `rev` must be `WORKTREE` or a sha in
+   that prompt's version list. Unknown → 404 before any git call.
 4. **Diff and template logic are pure functions** (`diff.py`, `template.py`): no git, no I/O, tested with
    hand-written cases. The frontend renders what the API returns; it never computes a diff.
 5. **Estimates are labelled as estimates.** Token counts are "≈ tokens (o200k)"; a missing tokenizer shows "—" with
@@ -126,7 +127,8 @@ pnpm dev                                # 127.0.0.1:8781 against a running `lite
 | --- | --- |
 | Source | What the user typed: a local path or a GitHub `owner/repo` |
 | Repo | The opened repository: the local clone, or lite-prompt's cache clone of a GitHub source (`repo_id`) |
-| Ref | The commit-ish whose history is shown; re-resolved to a sha on every request |
+| Ref | The commit-ish whose history is shown |
+| Snapshot | The ref resolved to a sha; history requests name it (`at`), the page moves only on refresh |
 | Prompt | A tracked text file at the ref matching the discovery globs |
 | Main line | The ref's first-parent chain |
 | Version | A main-line commit (a merged PR counts once) that changed a prompt's content; sha, numbered v1 … vN |
