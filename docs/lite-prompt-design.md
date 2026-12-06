@@ -34,6 +34,8 @@ Owner decisions (2026-12-07):
 - **Look: A · Console** — light, dense, the lite-eval Viewer's family (§14; mockups in the artifact
   "lite-prompt — style options").
 - **GitHub repo `ArthurGao/lite-prompt`, public**, created in P0 with CI.
+- **Deployable on its own** (2026-12-07), e.g. on the owner's Oracle Cloud VM, for **a few people behind Caddy
+  (HTTPS + one shared password)**; a deployment shows **only the repos its config lists** (§17).
 
 ## 2. Goals, non-goals, anti-goals
 
@@ -41,7 +43,7 @@ Owner decisions (2026-12-07):
 
 | # | Goal | Stage |
 | --- | --- | --- |
-| G1 | Open a repo from a local path (CLI; the home page's box in P4) | P1 |
+| G1 | Open a repo from a local path (CLI; the home page's box in P6) | P1 |
 | G2 | Open a repo from GitHub (`owner/repo` or its URL): cloned into lite-prompt's cache, refreshed on demand | P4 |
 | G3 | Find the prompt files of the repo (default rules, overridable per repo) | P1 |
 | G4 | Each prompt's version history on the main line, following renames | P1 |
@@ -52,14 +54,18 @@ Owner decisions (2026-12-07):
 | G9 | Template variable diff: variables and attributes added / removed, includes | P3 |
 | G10 | Token estimate per version and its change | P3 |
 | G11 | Uncommitted edits shown as a "working copy" pseudo-version (local paths only) | P2 |
-| G12 | Home page: open box + recently opened repos | P4 |
-| G13 | Expand a merge version into the branch commits behind it | P5 |
+| G12 | Home page: open box + recently opened repos (local mode) | P6 |
+| G13 | Expand a merge version into the branch commits behind it | P6 |
+| G14 | **Served mode**: run behind a reverse proxy on a server, showing the repos a deploy config lists, refreshed on a timer (§17) | P5 |
+| G15 | **Deployment kit**: a Docker image (arm64 + amd64), a compose file with Caddy (HTTPS, basic auth), steps for the Oracle VM (§17) | P5 |
 
 ### Later (each needs the owner's go-ahead)
 
 - Render a template with sample variables and diff the rendered text.
 - Link versions to lite-eval runs (lite-eval records `prompt_version`): "did this change make scores better".
-- Branch picker in the UI (P0–P5: the ref is chosen when the repo is opened).
+- Branch picker in the UI (P0–P6: the ref is chosen when the repo is opened).
+- Per-user accounts (GitHub OAuth) for a served deployment; P5 has one shared password at the proxy.
+- A published container image (GHCR); P5 builds the image on the target host.
 - Placeholder syntaxes other than Jinja2 (`{name}` for `str.format`, `$name`).
 
 ### Non-goals
@@ -70,6 +76,8 @@ Owner decisions (2026-12-07):
 - Serving prompts to applications at runtime (no Langfuse-style fetch API).
 - Calling any model. lite-prompt has no lite-model dependency.
 - Git hosts other than GitHub for remote sources (a local clone of anything still works).
+- In served mode: opening a repo the deploy config does not list, local paths, or per-user permissions — everyone
+  who knows the password sees every listed repo.
 
 ### Anti-goals (would make it a failure even if it works)
 
@@ -79,6 +87,8 @@ Owner decisions (2026-12-07):
 - An API that can be made to read a file outside the prompt set, run an arbitrary `git` argument, or clone an
   arbitrary URL.
 - A token number shown as exact when it is an estimate.
+- A served deployment reachable without the proxy's password, or a GitHub token that ends up in a URL, a log, a
+  page, `.git/config` or the image.
 - Work-in-progress commits from a feature branch numbered as versions (the owner chose main-line versions).
 
 ## 3. Constraints
@@ -88,8 +98,13 @@ Owner decisions (2026-12-07):
 - The stack and look mirror lite-eval's Viewer (FastAPI, React + Vite + TS, TanStack Router + Query, Tailwind 4,
   Radix, OpenAPI-generated client). Nothing imports lite-eval; the pieces worth sharing (loopback guard, write
   token) are copied with a pointer to their origin.
-- Loopback only. Ports: **8780** viewer (API + built SPA), **8781** Vite dev, **8782** Playwright e2e backend.
-  Registered in `KB/global/machine/ports.md` in P0.
+- Local mode (the default) is loopback only. Ports: **8780** viewer (API + built SPA), **8781** Vite dev, **8782**
+  Playwright e2e backend. Registered in `KB/global/machine/ports.md` in P0. Served mode (§17) listens only on the
+  container network, reached through Caddy.
+- Deployable on a small Arm server: the owner's Oracle Cloud Always Free A1 has 1 OCPU / 6 GB left after AdForge's
+  VM was terminated (`KB/global/accounts/oracle-vm/`); the image must build for arm64 and stay well under 1 GB RAM
+  for a handful of repos. Which VM it runs on (a new one, or beside cairn-demo's Caddy) is decided at deploy time
+  — a new instance or a resize costs money only beyond Always Free; ask first.
 - Git is the system `git` (≥ 2.40; machine has 2.55), invoked as a subprocess with an argument list, never a shell.
 - Tests never touch the network: history tests build throwaway repos under `tmp_path`; clone tests clone from a
   local bare repo through a test-only base URL (§12).
@@ -251,7 +266,7 @@ refresh is written, and `core.fsmonitor=false`, §8.6) lists modified and delete
 eol / filter configuration, so a clean `git status` never shows "modified". A modified prompt gets a `WORKTREE` version on top (content read from
 disk); a deleted one is shown as "deleted in working copy".
 
-### 8.5 Merge expansion (G13, P5)
+### 8.5 Merge expansion (G13, P6)
 
 On request, a merge version lists the branch commits that changed the prompt:
 `git log --format=… <merge>^1..<merge>^2 -- <path at merge>`. They are shown under the merge, not numbered, and can
@@ -362,15 +377,15 @@ committed, checked in pytest).
 
 | Endpoint | Returns |
 | --- | --- |
-| `GET /api/repos` | recently opened repos |
-| `POST /api/repos` `{source, ref?}` | opens (or starts cloning) a repo; returns `{repo_id, state: ready|cloning|error}` |
+| `GET /api/repos` | local mode: recently opened repos; served mode: the repos the deploy config lists, with their state |
+| `POST /api/repos` `{source, ref?}` | local mode only (405 in served mode): opens (or starts cloning) a repo; returns `{repo_id, state: ready|cloning|error}` |
 | `GET /api/repos/{repo_id}` | source, kind (local / github), ref, current snapshot `sha`, branch, state (cloning progress / error), worktree mode, config in effect and where it came from, last fetch time |
 | `POST /api/repos/{repo_id}/refresh` | GitHub sources: fetch; both: re-resolve the ref; returns the new snapshot |
 | `GET /api/repos/{repo_id}/prompts?at=` | prompt list (§7) at that snapshot |
 | `GET /api/repos/{repo_id}/versions?at=&path=` | versions newest first: sha, number, author, date, subject, is_merge, blob, path at that version, marks, tokens; plus `WORKTREE` if any |
 | `GET /api/repos/{repo_id}/content?at=&path=&rev=` | text, blob, tokens, variables |
 | `GET /api/repos/{repo_id}/diff?at=&left_path=&left_rev=&right_path=&right_rev=&context=` | §9 + §10 + token delta |
-| `GET /api/repos/{repo_id}/merge?at=&path=&rev=` | P5: branch commits behind a merge version (§8.5) |
+| `GET /api/repos/{repo_id}/merge?at=&path=&rev=` | P6: branch commits behind a merge version (§8.5) |
 
 A `repo_id` is valid only after the repo was opened in this process (or is in the recent list, which re-opens it).
 `at` is required on history endpoints and must be a snapshot this process resolved for that repo (kept per repo,
@@ -411,7 +426,9 @@ fetching more than it should.
    masked). P4 tests a credential helper that prints a fake secret: it appears in neither the API response nor the
    log.
 9. **Repository-configured commands**: see §8.6 (fsmonitor off, no textconv / external diff / filters on content).
-10. **Cache paths**: a GitHub source's cache directory is built from the parsed owner and repo, resolved, and must
+10. **Served mode** (§17.3): Host / Origin must be the configured public origin, every request must carry the
+    proxy's shared header secret, and the password is enforced by Caddy on every path.
+11. **Cache paths**: a GitHub source's cache directory is built from the parsed owner and repo, resolved, and must
     stay under the cache root; `.` / `..` names are refused before any path is built (§6).
 
 ## 14. Layout, stack and look
@@ -420,6 +437,8 @@ fetching more than it should.
 lite-prompt/
   AGENTS.md  CLAUDE.md  README.md  LICENSE  .gitignore  .github/workflows/ci.yml
   docs/lite-prompt-design.md
+  deploy/                      # P5: Dockerfile, compose.yaml (lite-prompt + Caddy), Caddyfile, .env.example,
+                               # lite-prompt.toml.example, README (Oracle VM steps)
   backend/
     pyproject.toml             # uv; package lite_prompt; CLI liteprompt; deps: fastapi, starlette, uvicorn,
                                # pydantic, pydantic-settings, typer, jinja2, tiktoken
@@ -477,8 +496,9 @@ and remote sources are separate from the working copy.
 | **P1 Prompts and versions (local)** | discovery (§7) incl. `.lite-prompt.toml`; main-line index and content (§8.1, §8.2); snapshots (`at`); repo page: prompt list, version list, content view (not-text / too-large versions shown as such) | discovery glob / extension / mode table tests; integration on a scripted repo: create → edit ×3 → rename with edit → mode-only commit (not a version) → feature branch with 3 commits merged with `--no-ff` (one version, the merge) → `merge -s ours` of a branch that changed it (no version) → evil merge (a version) → delete + re-add (history starts at re-add); snapshot tests (a commit between two requests: the old `at` still answers, an unknown `at` 404); allow-list tests (path outside set, ref name, option-looking path, `at` not resolved by this process → 404, no git call); read-only test (`.git/` byte- and mtime-identical after a full API walk, and an fsmonitor hook fixture never runs); e2e: open → prompt → old version |
 | **P2 Marks and working copy** | release marks (§8.3); working copy (§8.4); "ref moved — refresh" notice | marks: annotated and lightweight tags on the main line, a tag cut on a branch that changed the prompt ("tag differs"), a tag before the prompt existed (no mark), a tag not reachable (ignored); timing: a synthetic repo with 5 000 main-line commits, 300 tags (50 off the main line) and 60 prompts computes all marks in under 3 s on the dev machine; worktree: modified, deleted, CRLF repo with `autocrlf` and a clean `git status` → not modified, ref ≠ HEAD → no WT row; e2e: tag chip on the right version, WT row on a modified prompt |
 | **P3 Diff** | §9, §10, §11; compare page (any two versions, two different prompts, WT vs HEAD), side by side / unified | hand-written diff cases: one Latin word, one Chinese character in a sentence, whitespace-only line, moved paragraph, CRLF vs LF, empty side, unequal replace (no inline spans); bounds: two repetitive near-1 MB inputs (10 000 identical lines with scattered edits) diff in under 2 s with `coarse: true`; template cases on lite-rag-shaped templates (custom filters parse), added / removed variable, new attribute on a loop variable, include added, dynamic include, `{% trans %}` parse error; token delta with the fake counter; e2e: pick v2 and v5 → highlights and variable chips |
-| **P4 GitHub sources and home** | §6 GitHub path (partial clone, refresh, per-repo lock, progress), home page with open box and recent list, local paths from the page | source parser table (accepted / rejected, incl. `owner/..`, `owner/.`, `ext::…`, `-u…`, `../x`, `owner/repo.git`, full URL, mixed case → one canonical id); cache path stays under the root; clone and fetch against a local bare repo via `LITE_PROMPT_GITHUB_BASE`; discovery on a blobless clone with `GIT_NO_LAZY_FETCH=1` (no blob fetched at list time); concurrent open → one clone; a credential helper printing a fake secret → secret in neither the 502 body nor the log; repo_id collision refused; e2e: home → open fixture "GitHub" repo → prompt |
-| **P5 Polish and release** | merge expansion (G13); prompt search / filter; J / K; dark theme; README; wheel with the built SPA; whole-repo close-out | merge expansion tests; wheel installs into a clean venv and `liteprompt view --check` serves the SPA with no Node; e2e on the wheel's server |
+| **P4 GitHub sources** | §6 GitHub path (partial clone, refresh, per-repo lock, progress, token from the environment through a credential helper), the deploy config's repo list usable in local mode (`liteprompt view --config lite-prompt.toml`) | source parser table (accepted / rejected, incl. `owner/..`, `owner/.`, `ext::…`, `-u…`, `../x`, `owner/repo.git`, full URL, mixed case → one canonical id); cache path stays under the root; clone and fetch against a local bare repo via `LITE_PROMPT_GITHUB_BASE`; discovery on a blobless clone with `GIT_NO_LAZY_FETCH=1` (no blob fetched at list time); concurrent open → one clone; a credential helper printing a fake secret → secret in neither the 502 body nor the log; the token never in a URL, `.git/config` or argv (`ps`); repo_id collision refused; e2e: open a configured fixture "GitHub" repo → prompt |
+| **P5 Served mode and deployment** | §17: served mode (bind, guard, proxy secret, configured repos only, timed refresh), Dockerfile, compose with Caddy, deploy README; deploying to the Oracle VM is a separate, owner-approved step | guard tests for served mode (wrong Host / Origin / missing proxy secret → 403; local paths and `POST /api/repos` refused); a served app refuses to start without `public_origin` and a proxy secret; `docker compose up` on the dev machine: through Caddy without the password → 401, with it → the configured repo's prompts; the app container's port is not published; image builds for linux/arm64 (buildx) and stays under 300 MB; no token in `docker history`, image layers or logs |
+| **P6 Home, polish and release** | home page with open box and recent list (local mode, G12); merge expansion (G13); prompt search / filter; J / K; dark theme; README; wheel with the built SPA; whole-repo close-out | merge expansion tests; wheel installs into a clean venv and `liteprompt view --check` serves the SPA with no Node; e2e on the wheel's server |
 
 Stage record: appended here after each close-out (date, commits, Codex findings fixed / rejected with reason).
 
@@ -520,7 +540,7 @@ None rejected.
 - **2026-12-07, Codex review of the whole plan**: 9 findings, all accepted — hostile-repo policy (§8.6, §13.9),
   `owner/..` cache escape (§6, §13.10), snapshots via `at` (§5, §12), no blob reads at list time (§7), marks per tag
   with a timing bound (§8.3, P2), line-diff bound (§9, P3), mapped clone / fetch errors and redacted stderr (§12,
-  §13.8), P1 and P3 split into P1–P4, 16-hex `repo_id` with collision refusal (§5). Codex could not run git in its
+  §13.8), P1 and P3 split into P1–P4 (P5 / P6 added later the same day for deployment), 16-hex `repo_id` with collision refusal (§5). Codex could not run git in its
   read-only sandbox; the main-line log claims were verified separately on git 2.55 (§8.1). Found while applying
   them: `ls-tree --long` reads blobs on a partial clone, so listing uses plain `ls-tree` (§7).
 
@@ -538,3 +558,77 @@ None rejected.
 - CLI `liteprompt`, env prefix `LITE_PROMPT_`, ports 8780 / 8781 / 8782, Apache-2.0.
 - Not a library: nothing imports lite-prompt. Released as a GitHub Release wheel only if the owner wants it installed
   outside the repo.
+
+## 17. Served mode and deployment (G14, G15)
+
+Owner decision 2026-12-07: lite-prompt must deploy on its own (for example on the Oracle Cloud VM), used by a few
+people behind Caddy with one shared password, showing only the repos its config lists.
+
+### 17.1 Two modes
+
+| | Local mode (default) | Served mode |
+| --- | --- | --- |
+| Started by | `liteprompt view [SOURCE]` | `liteprompt serve --config /etc/lite-prompt/lite-prompt.toml` (the container's command) |
+| Listens on | 127.0.0.1 only | the container's interface (`0.0.0.0` inside the container), port **not published**; only Caddy on the compose network reaches it |
+| Who may call | the user's own browser (loopback Host / Origin guard, §13) | Caddy: every request carries the proxy secret header; Host / Origin = the configured public origin |
+| Authentication | none (loopback) | Caddy `basic_auth` on every path (bcrypt hash in the VM's `.env`), as cairn-demo does |
+| Repos | any local path or GitHub source the user opens | exactly the `[[repos]]` the config lists; `POST /api/repos` is 405, local paths are refused |
+| Fresh data | on refresh | on refresh, plus a timed `fetch` per repo (`refresh_minutes`, default 10) |
+
+A served app refuses to start unless the config sets `public_origin` and the environment has
+`LITE_PROMPT_PROXY_SECRET` (at least 32 characters): there is no served mode without the proxy in front.
+
+### 17.2 Deploy config (`lite-prompt.toml`)
+
+```toml
+mode = "served"
+public_origin = "https://prompts.example.org"   # what the browser sees; the guard allows exactly this
+refresh_minutes = 10
+
+[[repos]]
+source = "ArthurGao/lite-rag"                   # parsed as in §6; lowercased canonical id
+ref = "main"                                    # optional; default the remote's default branch
+
+[[repos]]
+source = "ArthurGao/lite-mem"
+```
+
+Secrets are never in this file: `LITE_PROMPT_GITHUB_TOKEN` (a fine-grained, read-only token: Contents read,
+Metadata read, only the listed repos; empty for public repos) and `LITE_PROMPT_PROXY_SECRET` come from the
+environment (the VM's gitignored `.env`). The same file works in local mode (`liteprompt view --config …`) to open a
+fixed set of repos.
+
+### 17.3 Security in served mode
+
+- **Proxy secret**: Caddy adds `X-Lite-Prompt-Proxy: <secret>` (`header_up`) to every upstream request; the guard
+  compares it in constant time and answers 403 otherwise. If the app's port were ever published by mistake, it still
+  answers nothing useful without Caddy.
+- **Host / Origin**: the guard's loopback rule becomes "equal to `public_origin`'s host" (plus loopback for the
+  container's own health check, which bypasses Caddy and carries no Origin). No CORS headers.
+- **Writes**: only `POST /api/repos/{id}/refresh` exists in served mode; it needs the page's Origin and token (§13.2),
+  and is rate-limited to one fetch per repo per minute.
+- **GitHub token**: given to git only through a credential helper that reads `LITE_PROMPT_GITHUB_TOKEN` from the
+  environment of that one git call; never in a URL, `.git/config`, argv, the image or a log; clone / fetch errors
+  are mapped messages (§12). The cache clones live on a named volume (`/data`), not in the image.
+- **Container**: non-root user, read-only root filesystem except `/data` and `/tmp`, no Docker socket, health check
+  `GET /api/health` on loopback.
+- **Caddy**: automatic HTTPS for the configured domain (or Caddy's internal CA when there is no domain, as a
+  fallback for a first test), `basic_auth` on `/*`; the bcrypt hash lives in `.env`, never in the repo.
+
+### 17.4 Deployment kit (`deploy/`)
+
+- `Dockerfile`: stage 1 `node:22` builds the SPA; stage 2 `python:3.12-slim` + `git` + the `lite_prompt` wheel with
+  the SPA inside; `USER` non-root; `HEALTHCHECK`; builds for `linux/arm64` and `linux/amd64`.
+- `compose.yaml`: `lite-prompt` (no `ports:`; `expose` only; `/data` volume; `env_file: .env`; config mounted
+  read-only) and `caddy` (ports 80 / 443, `Caddyfile`, its own data volume).
+- `Caddyfile`, `.env.example` (`LITE_PROMPT_PROXY_SECRET=`, `LITE_PROMPT_GITHUB_TOKEN=`, `BASIC_AUTH_USER=`,
+  `BASIC_AUTH_HASH=`, `DOMAIN=`), `lite-prompt.toml.example`.
+- `README.md`: build on the VM (`docker compose build` — arm64 native), create the token and the password hash
+  (`caddy hash-password`), open 80 / 443 in the VM's security list, start, verify (401 without the password, 200 with
+  it), update (`git pull && docker compose up -d --build`), roll back, and switch off. Oracle specifics follow
+  `KB/global/accounts/oracle-vm/README.md` (Always Free limits, SSH only from the owner's IP).
+
+### 17.5 Not in P5
+
+Per-user accounts, audit of who viewed what, a published image (GHCR), and running on any platform other than a
+Docker host. Each is a later stage on the owner's go-ahead.

@@ -18,6 +18,7 @@ Naming: repo `lite-prompt`, Python package `lite_prompt`, CLI `liteprompt`, env 
 backend/    Python package lite_prompt (uv): git access, sources (local / GitHub cache clones), discovery, history,
             diff, template variables, tokens, FastAPI server, CLI
 frontend/   Viewer SPA (pnpm): home (open + recent), repo page (prompts · versions · content), compare
+deploy/     P5: Dockerfile, compose (lite-prompt + Caddy), Caddyfile, examples, Oracle VM steps (design §17)
 docs/       lite-prompt-design.md — read before writing code
 ```
 
@@ -28,7 +29,8 @@ frontend generates its client from it. The frontend build is copied into the Pyt
 ## Sources of truth (highest first)
 
 1. `docs/lite-prompt-design.md` — §2 goals / non-goals / anti-goals, §6 opening a repo, §7 discovery, §8 history,
-   §9 diff, §10 template variables, §11 tokens, §12 API, §13 security, §14 look, §15 stages and acceptance.
+   §9 diff, §10 template variables, §11 tokens, §12 API, §13 security, §14 look, §15 stages and acceptance,
+   §17 served mode and deployment.
 2. Project KB `/Users/arthurgao/Docs/Knowledgebase/projects/lite-prompt/` (created in P0) — decisions, findings.
    Write to the KB with the `kb-maintain` skill.
 
@@ -56,8 +58,13 @@ Next: P1 prompts and versions for local repos (design §15).
 5. **Estimates are labelled as estimates.** Token counts are "≈ tokens (o200k)"; a missing tokenizer shows "—" with
    a reason, never 0.
 6. **Never hide a change.** Whitespace-only and newline-style changes are flagged and shown (dimmed at most).
-7. **Loopback only.** The server refuses a non-loopback bind and rejects non-loopback Host / Origin; the two `POST`s
-   (open, refresh) also need the page's own Origin and the per-process token (design §13).
+7. **Two modes, never mixed** (design §13, §17). Local mode (default): loopback only — non-loopback bind refused,
+   non-loopback Host / Origin rejected. Served mode: only behind Caddy — Host / Origin must be the configured public
+   origin and every request must carry the proxy secret; it refuses to start without both. In either mode the
+   `POST`s need the page's own Origin and the per-process token.
+11. **Deployability**: lite-prompt runs on its own on a small Arm server (Oracle VM, design §17). Nothing may assume
+    the developer's machine: no local paths in served mode, secrets only from the environment (`.env` on the host,
+    never in the image, the repo or a log), the image builds for linux/arm64.
 8. **Tests never touch the network.** History tests build throwaway repos under `tmp_path` with real `git`; clone
    tests clone a local bare repo through `LITE_PROMPT_GITHUB_BASE`; token tests use the fake counter. No model calls anywhere — lite-prompt has none.
 9. **No customer material, real names or keys** in fixtures. Fixture repos use made-up prompts and authors.
