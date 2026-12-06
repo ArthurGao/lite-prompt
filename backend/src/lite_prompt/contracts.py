@@ -35,3 +35,155 @@ class ErrorInfo(_Model):
 
 class ErrorBody(_Model):
     error: ErrorInfo
+
+
+# --- P1-P3 (contracts first; design §7-§12). Field meanings are fixed here; tracks implement them.
+
+Rev = str
+"""A version's full commit sha, or "WORKTREE" for the working-copy pseudo-version (design §8.4)."""
+
+
+class TokenCount(_Model):
+    """An estimate, never exact (design §11): `estimate` None when no tokenizer, with `reason`."""
+
+    estimate: int | None
+    encoding: Literal["o200k_base"] = "o200k_base"
+    reason: str | None = None
+
+
+class PromptSummary(_Model):
+    path: str
+    versions: int
+    last_change: str  # ISO 8601 author date of the newest version
+    latest_mark: str | None  # newest release tag containing a version, if any (P2)
+    modified: bool  # working copy differs (P2; always False before)
+
+
+class PromptList(_Model):
+    at: str  # the snapshot sha this list was read at
+    prompts: list[PromptSummary]
+    config_source: Literal[
+        "default", "repo", "cli", "deploy"
+    ]  # where the discovery rules came from
+    config_error: str | None  # an invalid .lite-prompt.toml: the defaults were used
+
+
+class Mark(_Model):
+    tag: str
+    differs: bool  # the tag was cut on a branch that changed the prompt (design §8.3)
+
+
+class Version(_Model):
+    rev: Rev
+    kind: Literal["commit", "worktree", "deleted"]  # deleted: removed in the working copy
+    number: int | None  # 1 = oldest; None for the working copy
+    author: str | None
+    date: str | None  # ISO 8601 author date
+    subject: str | None
+    is_merge: bool
+    blob: str | None  # git blob sha of the content; None when deleted
+    path: str  # the prompt's path at this version (renames)
+    marks: list[Mark]
+    tokens: TokenCount | None  # None when the version is not readable (too large / not text)
+
+
+class VersionList(_Model):
+    at: str
+    path: str
+    versions: list[Version]  # newest first; WORKTREE first when present
+    history_start: Literal["root", "added"]  # "added": history starts at an addition (§8.1)
+
+
+class ParseError(_Model):
+    line: int | None
+    message: str
+
+
+class Variables(_Model):
+    """What a template asks of its caller (design §10)."""
+
+    variables: list[str]
+    attributes: list[str]  # dotted; on a loop variable reported as `hits[].title`
+    references: list[str]  # include / import / extends with a constant name
+    dynamic_references: int  # includes with a non-constant name
+    filters: list[str]
+    parse_error: ParseError | None  # set when the template did not parse; lists are then empty
+
+
+class Content(_Model):
+    at: str
+    path: str
+    rev: Rev
+    text: str
+    blob: str | None
+    tokens: TokenCount
+    variables: Variables | None  # None for files that are not templates
+
+
+class Side(_Model):
+    path: str
+    rev: Rev
+
+
+class DiffSummary(_Model):
+    lines_added: int
+    lines_removed: int
+    lines_changed: int
+    words_added: int
+    words_removed: int
+
+
+class Span(_Model):
+    start: int  # character offsets into DiffLine.text
+    end: int
+    kind: Literal["equal", "delete", "insert"]
+
+
+class DiffLine(_Model):
+    kind: Literal["equal", "delete", "insert"]
+    left_no: int | None  # 1-based line numbers
+    right_no: int | None
+    text: str  # without the newline
+    spans: list[Span] | None  # word-level highlights inside a changed line
+    whitespace_only: bool
+
+
+class Hunk(_Model):
+    left_start: int
+    left_len: int
+    right_start: int
+    right_len: int
+    lines: list[DiffLine]
+
+
+class CategoryDiff(_Model):
+    added: list[str]
+    removed: list[str]
+    unchanged: list[str]
+
+
+class VariableDiff(_Model):
+    variables: CategoryDiff
+    attributes: CategoryDiff
+    references: CategoryDiff
+    filters: CategoryDiff
+    left_error: ParseError | None
+    right_error: ParseError | None
+
+
+class TokenDelta(_Model):
+    left: TokenCount
+    right: TokenCount
+
+
+class Diff(_Model):
+    at: str
+    left: Side
+    right: Side
+    summary: DiffSummary
+    newline_style_changed: bool
+    coarse: bool  # line pass ran with autojunk (a side over 5 000 lines, design §9)
+    inline_skipped: bool  # a replace block too large for word-level spans
+    hunks: list[Hunk]
+    variables: VariableDiff | None  # None when neither side is a template
+    tokens: TokenDelta

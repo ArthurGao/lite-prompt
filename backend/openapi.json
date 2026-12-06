@@ -1,6 +1,261 @@
 {
   "components": {
     "schemas": {
+      "CategoryDiff": {
+        "additionalProperties": false,
+        "properties": {
+          "added": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Added",
+            "type": "array"
+          },
+          "removed": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Removed",
+            "type": "array"
+          },
+          "unchanged": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Unchanged",
+            "type": "array"
+          }
+        },
+        "required": [
+          "added",
+          "removed",
+          "unchanged"
+        ],
+        "title": "CategoryDiff",
+        "type": "object"
+      },
+      "Content": {
+        "additionalProperties": false,
+        "properties": {
+          "at": {
+            "title": "At",
+            "type": "string"
+          },
+          "blob": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Blob"
+          },
+          "path": {
+            "title": "Path",
+            "type": "string"
+          },
+          "rev": {
+            "title": "Rev",
+            "type": "string"
+          },
+          "text": {
+            "title": "Text",
+            "type": "string"
+          },
+          "tokens": {
+            "$ref": "#/components/schemas/TokenCount"
+          },
+          "variables": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Variables"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "at",
+          "path",
+          "rev",
+          "text",
+          "blob",
+          "tokens",
+          "variables"
+        ],
+        "title": "Content",
+        "type": "object"
+      },
+      "Diff": {
+        "additionalProperties": false,
+        "properties": {
+          "at": {
+            "title": "At",
+            "type": "string"
+          },
+          "coarse": {
+            "title": "Coarse",
+            "type": "boolean"
+          },
+          "hunks": {
+            "items": {
+              "$ref": "#/components/schemas/Hunk"
+            },
+            "title": "Hunks",
+            "type": "array"
+          },
+          "inline_skipped": {
+            "title": "Inline Skipped",
+            "type": "boolean"
+          },
+          "left": {
+            "$ref": "#/components/schemas/Side"
+          },
+          "newline_style_changed": {
+            "title": "Newline Style Changed",
+            "type": "boolean"
+          },
+          "right": {
+            "$ref": "#/components/schemas/Side"
+          },
+          "summary": {
+            "$ref": "#/components/schemas/DiffSummary"
+          },
+          "tokens": {
+            "$ref": "#/components/schemas/TokenDelta"
+          },
+          "variables": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/VariableDiff"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "at",
+          "left",
+          "right",
+          "summary",
+          "newline_style_changed",
+          "coarse",
+          "inline_skipped",
+          "hunks",
+          "variables",
+          "tokens"
+        ],
+        "title": "Diff",
+        "type": "object"
+      },
+      "DiffLine": {
+        "additionalProperties": false,
+        "properties": {
+          "kind": {
+            "enum": [
+              "equal",
+              "delete",
+              "insert"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "left_no": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Left No"
+          },
+          "right_no": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Right No"
+          },
+          "spans": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/Span"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Spans"
+          },
+          "text": {
+            "title": "Text",
+            "type": "string"
+          },
+          "whitespace_only": {
+            "title": "Whitespace Only",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "kind",
+          "left_no",
+          "right_no",
+          "text",
+          "spans",
+          "whitespace_only"
+        ],
+        "title": "DiffLine",
+        "type": "object"
+      },
+      "DiffSummary": {
+        "additionalProperties": false,
+        "properties": {
+          "lines_added": {
+            "title": "Lines Added",
+            "type": "integer"
+          },
+          "lines_changed": {
+            "title": "Lines Changed",
+            "type": "integer"
+          },
+          "lines_removed": {
+            "title": "Lines Removed",
+            "type": "integer"
+          },
+          "words_added": {
+            "title": "Words Added",
+            "type": "integer"
+          },
+          "words_removed": {
+            "title": "Words Removed",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "lines_added",
+          "lines_removed",
+          "lines_changed",
+          "words_added",
+          "words_removed"
+        ],
+        "title": "DiffSummary",
+        "type": "object"
+      },
       "HTTPValidationError": {
         "properties": {
           "detail": {
@@ -32,6 +287,174 @@
           "version"
         ],
         "title": "Health",
+        "type": "object"
+      },
+      "Hunk": {
+        "additionalProperties": false,
+        "properties": {
+          "left_len": {
+            "title": "Left Len",
+            "type": "integer"
+          },
+          "left_start": {
+            "title": "Left Start",
+            "type": "integer"
+          },
+          "lines": {
+            "items": {
+              "$ref": "#/components/schemas/DiffLine"
+            },
+            "title": "Lines",
+            "type": "array"
+          },
+          "right_len": {
+            "title": "Right Len",
+            "type": "integer"
+          },
+          "right_start": {
+            "title": "Right Start",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "left_start",
+          "left_len",
+          "right_start",
+          "right_len",
+          "lines"
+        ],
+        "title": "Hunk",
+        "type": "object"
+      },
+      "Mark": {
+        "additionalProperties": false,
+        "properties": {
+          "differs": {
+            "title": "Differs",
+            "type": "boolean"
+          },
+          "tag": {
+            "title": "Tag",
+            "type": "string"
+          }
+        },
+        "required": [
+          "tag",
+          "differs"
+        ],
+        "title": "Mark",
+        "type": "object"
+      },
+      "ParseError": {
+        "additionalProperties": false,
+        "properties": {
+          "line": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Line"
+          },
+          "message": {
+            "title": "Message",
+            "type": "string"
+          }
+        },
+        "required": [
+          "line",
+          "message"
+        ],
+        "title": "ParseError",
+        "type": "object"
+      },
+      "PromptList": {
+        "additionalProperties": false,
+        "properties": {
+          "at": {
+            "title": "At",
+            "type": "string"
+          },
+          "config_error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Config Error"
+          },
+          "config_source": {
+            "enum": [
+              "default",
+              "repo",
+              "cli",
+              "deploy"
+            ],
+            "title": "Config Source",
+            "type": "string"
+          },
+          "prompts": {
+            "items": {
+              "$ref": "#/components/schemas/PromptSummary"
+            },
+            "title": "Prompts",
+            "type": "array"
+          }
+        },
+        "required": [
+          "at",
+          "prompts",
+          "config_source",
+          "config_error"
+        ],
+        "title": "PromptList",
+        "type": "object"
+      },
+      "PromptSummary": {
+        "additionalProperties": false,
+        "properties": {
+          "last_change": {
+            "title": "Last Change",
+            "type": "string"
+          },
+          "latest_mark": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Latest Mark"
+          },
+          "modified": {
+            "title": "Modified",
+            "type": "boolean"
+          },
+          "path": {
+            "title": "Path",
+            "type": "string"
+          },
+          "versions": {
+            "title": "Versions",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "path",
+          "versions",
+          "last_change",
+          "latest_mark",
+          "modified"
+        ],
+        "title": "PromptSummary",
         "type": "object"
       },
       "RepoDetail": {
@@ -139,6 +562,110 @@
         "title": "RepoSummary",
         "type": "object"
       },
+      "Side": {
+        "additionalProperties": false,
+        "properties": {
+          "path": {
+            "title": "Path",
+            "type": "string"
+          },
+          "rev": {
+            "title": "Rev",
+            "type": "string"
+          }
+        },
+        "required": [
+          "path",
+          "rev"
+        ],
+        "title": "Side",
+        "type": "object"
+      },
+      "Span": {
+        "additionalProperties": false,
+        "properties": {
+          "end": {
+            "title": "End",
+            "type": "integer"
+          },
+          "kind": {
+            "enum": [
+              "equal",
+              "delete",
+              "insert"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "start": {
+            "title": "Start",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "start",
+          "end",
+          "kind"
+        ],
+        "title": "Span",
+        "type": "object"
+      },
+      "TokenCount": {
+        "additionalProperties": false,
+        "description": "An estimate, never exact (design §11): `estimate` None when no tokenizer, with `reason`.",
+        "properties": {
+          "encoding": {
+            "const": "o200k_base",
+            "default": "o200k_base",
+            "title": "Encoding",
+            "type": "string"
+          },
+          "estimate": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Estimate"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          }
+        },
+        "required": [
+          "estimate"
+        ],
+        "title": "TokenCount",
+        "type": "object"
+      },
+      "TokenDelta": {
+        "additionalProperties": false,
+        "properties": {
+          "left": {
+            "$ref": "#/components/schemas/TokenCount"
+          },
+          "right": {
+            "$ref": "#/components/schemas/TokenCount"
+          }
+        },
+        "required": [
+          "left",
+          "right"
+        ],
+        "title": "TokenDelta",
+        "type": "object"
+      },
       "ValidationError": {
         "properties": {
           "ctx": {
@@ -177,6 +704,260 @@
           "type"
         ],
         "title": "ValidationError",
+        "type": "object"
+      },
+      "VariableDiff": {
+        "additionalProperties": false,
+        "properties": {
+          "attributes": {
+            "$ref": "#/components/schemas/CategoryDiff"
+          },
+          "filters": {
+            "$ref": "#/components/schemas/CategoryDiff"
+          },
+          "left_error": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ParseError"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "references": {
+            "$ref": "#/components/schemas/CategoryDiff"
+          },
+          "right_error": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ParseError"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "variables": {
+            "$ref": "#/components/schemas/CategoryDiff"
+          }
+        },
+        "required": [
+          "variables",
+          "attributes",
+          "references",
+          "filters",
+          "left_error",
+          "right_error"
+        ],
+        "title": "VariableDiff",
+        "type": "object"
+      },
+      "Variables": {
+        "additionalProperties": false,
+        "description": "What a template asks of its caller (design §10).",
+        "properties": {
+          "attributes": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Attributes",
+            "type": "array"
+          },
+          "dynamic_references": {
+            "title": "Dynamic References",
+            "type": "integer"
+          },
+          "filters": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Filters",
+            "type": "array"
+          },
+          "parse_error": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ParseError"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "references": {
+            "items": {
+              "type": "string"
+            },
+            "title": "References",
+            "type": "array"
+          },
+          "variables": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Variables",
+            "type": "array"
+          }
+        },
+        "required": [
+          "variables",
+          "attributes",
+          "references",
+          "dynamic_references",
+          "filters",
+          "parse_error"
+        ],
+        "title": "Variables",
+        "type": "object"
+      },
+      "Version": {
+        "additionalProperties": false,
+        "properties": {
+          "author": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Author"
+          },
+          "blob": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Blob"
+          },
+          "date": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Date"
+          },
+          "is_merge": {
+            "title": "Is Merge",
+            "type": "boolean"
+          },
+          "kind": {
+            "enum": [
+              "commit",
+              "worktree",
+              "deleted"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "marks": {
+            "items": {
+              "$ref": "#/components/schemas/Mark"
+            },
+            "title": "Marks",
+            "type": "array"
+          },
+          "number": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Number"
+          },
+          "path": {
+            "title": "Path",
+            "type": "string"
+          },
+          "rev": {
+            "title": "Rev",
+            "type": "string"
+          },
+          "subject": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Subject"
+          },
+          "tokens": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/TokenCount"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "rev",
+          "kind",
+          "number",
+          "author",
+          "date",
+          "subject",
+          "is_merge",
+          "blob",
+          "path",
+          "marks",
+          "tokens"
+        ],
+        "title": "Version",
+        "type": "object"
+      },
+      "VersionList": {
+        "additionalProperties": false,
+        "properties": {
+          "at": {
+            "title": "At",
+            "type": "string"
+          },
+          "history_start": {
+            "enum": [
+              "root",
+              "added"
+            ],
+            "title": "History Start",
+            "type": "string"
+          },
+          "path": {
+            "title": "Path",
+            "type": "string"
+          },
+          "versions": {
+            "items": {
+              "$ref": "#/components/schemas/Version"
+            },
+            "title": "Versions",
+            "type": "array"
+          }
+        },
+        "required": [
+          "at",
+          "path",
+          "versions",
+          "history_start"
+        ],
+        "title": "VersionList",
         "type": "object"
       }
     }
@@ -264,6 +1045,271 @@
           }
         },
         "summary": "Getrepo"
+      }
+    },
+    "/api/repos/{repo_id}/content": {
+      "get": {
+        "operationId": "getContent",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "repo_id",
+            "required": true,
+            "schema": {
+              "title": "Repo Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "at",
+            "required": true,
+            "schema": {
+              "title": "At",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "path",
+            "required": true,
+            "schema": {
+              "title": "Path",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "rev",
+            "required": true,
+            "schema": {
+              "title": "Rev",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Content"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Getcontent"
+      }
+    },
+    "/api/repos/{repo_id}/diff": {
+      "get": {
+        "operationId": "getDiff",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "repo_id",
+            "required": true,
+            "schema": {
+              "title": "Repo Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "at",
+            "required": true,
+            "schema": {
+              "title": "At",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "left_path",
+            "required": true,
+            "schema": {
+              "title": "Left Path",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "left_rev",
+            "required": true,
+            "schema": {
+              "title": "Left Rev",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "right_path",
+            "required": true,
+            "schema": {
+              "title": "Right Path",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "right_rev",
+            "required": true,
+            "schema": {
+              "title": "Right Rev",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "context",
+            "required": false,
+            "schema": {
+              "default": 3,
+              "title": "Context",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Diff"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Getdiff"
+      }
+    },
+    "/api/repos/{repo_id}/prompts": {
+      "get": {
+        "operationId": "listPrompts",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "repo_id",
+            "required": true,
+            "schema": {
+              "title": "Repo Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "at",
+            "required": true,
+            "schema": {
+              "title": "At",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PromptList"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Listprompts"
+      }
+    },
+    "/api/repos/{repo_id}/versions": {
+      "get": {
+        "operationId": "listVersions",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "repo_id",
+            "required": true,
+            "schema": {
+              "title": "Repo Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "at",
+            "required": true,
+            "schema": {
+              "title": "At",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "path",
+            "required": true,
+            "schema": {
+              "title": "Path",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VersionList"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Listversions"
       }
     }
   }

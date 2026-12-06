@@ -2,7 +2,7 @@
 
 import type { Client, ClientMeta, Options as Options2, RequestResult, TDataShape } from './client';
 import { client } from './client.gen';
-import type { GetRepoData, GetRepoErrors, GetRepoResponses, HealthData, HealthResponses, ListReposData, ListReposResponses } from './types.gen';
+import type { GetContentData, GetContentErrors, GetContentResponses, GetDiffData, GetDiffErrors, GetDiffResponses, GetRepoData, GetRepoErrors, GetRepoResponses, HealthData, HealthResponses, ListPromptsData, ListPromptsErrors, ListPromptsResponses, ListReposData, ListReposResponses, ListVersionsData, ListVersionsErrors, ListVersionsResponses } from './types.gen';
 
 export type Options<TData extends TDataShape = TDataShape, ThrowOnError extends boolean = boolean, TResponse = unknown> = Options2<TData, ThrowOnError, TResponse> & {
     /**
@@ -32,3 +32,23 @@ export const listRepos = <ThrowOnError extends boolean = false>(options?: Option
  * Getrepo
  */
 export const getRepo = <ThrowOnError extends boolean = false>(options: Options<GetRepoData, ThrowOnError>): RequestResult<GetRepoResponses, GetRepoErrors, ThrowOnError> => (options.client ?? client).get<GetRepoResponses, GetRepoErrors, ThrowOnError>({ url: '/api/repos/{repo_id}', ...options });
+
+/**
+ * Getcontent
+ */
+export const getContent = <ThrowOnError extends boolean = false>(options: Options<GetContentData, ThrowOnError>): RequestResult<GetContentResponses, GetContentErrors, ThrowOnError> => (options.client ?? client).get<GetContentResponses, GetContentErrors, ThrowOnError>({ url: '/api/repos/{repo_id}/content', ...options });
+
+/**
+ * Getdiff
+ */
+export const getDiff = <ThrowOnError extends boolean = false>(options: Options<GetDiffData, ThrowOnError>): RequestResult<GetDiffResponses, GetDiffErrors, ThrowOnError> => (options.client ?? client).get<GetDiffResponses, GetDiffErrors, ThrowOnError>({ url: '/api/repos/{repo_id}/diff', ...options });
+
+/**
+ * Listprompts
+ */
+export const listPrompts = <ThrowOnError extends boolean = false>(options: Options<ListPromptsData, ThrowOnError>): RequestResult<ListPromptsResponses, ListPromptsErrors, ThrowOnError> => (options.client ?? client).get<ListPromptsResponses, ListPromptsErrors, ThrowOnError>({ url: '/api/repos/{repo_id}/prompts', ...options });
+
+/**
+ * Listversions
+ */
+export const listVersions = <ThrowOnError extends boolean = false>(options: Options<ListVersionsData, ThrowOnError>): RequestResult<ListVersionsResponses, ListVersionsErrors, ThrowOnError> => (options.client ?? client).get<ListVersionsResponses, ListVersionsErrors, ThrowOnError>({ url: '/api/repos/{repo_id}/versions', ...options });

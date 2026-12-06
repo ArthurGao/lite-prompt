@@ -79,3 +79,23 @@ def test_no_frontend_build() -> None:
     assert r.status_code == 503
     assert "scripts/build_frontend.py" in r.text
     assert client.get("/api/health").status_code == 200
+
+
+def test_history_routes_are_declared_but_not_built(built: tuple[RepoBuilder, str]) -> None:
+    """Contracts first (P1-P3 tracks replace each stub): the routes exist with their parameters and
+    answer 501 in the error envelope until their stage lands."""
+    builder, sha = built
+    repos = Repos()
+    repo_id = repos.open_local(builder.root).repo_id
+    client = client_for(repos)
+    base = f"/api/repos/{repo_id}"
+    for url in (
+        f"{base}/prompts?at={sha}",
+        f"{base}/versions?at={sha}&path=prompts/a.j2",
+        f"{base}/content?at={sha}&path=prompts/a.j2&rev={sha}",
+        f"{base}/diff?at={sha}&left_path=prompts/a.j2&left_rev={sha}"
+        f"&right_path=prompts/a.j2&right_rev={sha}",
+    ):
+        r = client.get(url)
+        assert r.status_code == 501, url
+        assert r.json()["error"]["code"] == "not_implemented"

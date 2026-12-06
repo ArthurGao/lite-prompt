@@ -7,8 +7,16 @@ from fastapi.responses import HTMLResponse, Response
 from fastapi.staticfiles import StaticFiles
 
 from lite_prompt import __version__
-from lite_prompt.contracts import Health, RepoDetail, RepoSummary
-from lite_prompt.errors import LitePromptError
+from lite_prompt.contracts import (
+    Content,
+    Diff,
+    Health,
+    PromptList,
+    RepoDetail,
+    RepoSummary,
+    VersionList,
+)
+from lite_prompt.errors import LitePromptError, NotImplementedYet
 from lite_prompt.server.guard import Guard, error_body
 from lite_prompt.sources import Repos
 
@@ -49,6 +57,32 @@ def create_app(repos: Repos, *, token: str, static_dir: Path | None, origins: se
     @app.get("/api/repos/{repo_id}", response_model=RepoDetail)
     def getRepo(repo_id: str) -> RepoDetail:
         return repos.get(repo_id)
+
+    # History routes (design §12). `at` is a snapshot sha this process resolved; `path` / `rev` are
+    # checked against the allow-list (§13) before any git call. Stubs until P1 / P3 land.
+    @app.get("/api/repos/{repo_id}/prompts", response_model=PromptList)
+    def listPrompts(repo_id: str, at: str) -> PromptList:
+        raise NotImplementedYet("listing prompts lands in P1")
+
+    @app.get("/api/repos/{repo_id}/versions", response_model=VersionList)
+    def listVersions(repo_id: str, at: str, path: str) -> VersionList:
+        raise NotImplementedYet("version history lands in P1")
+
+    @app.get("/api/repos/{repo_id}/content", response_model=Content)
+    def getContent(repo_id: str, at: str, path: str, rev: str) -> Content:
+        raise NotImplementedYet("reading a version lands in P1")
+
+    @app.get("/api/repos/{repo_id}/diff", response_model=Diff)
+    def getDiff(
+        repo_id: str,
+        at: str,
+        left_path: str,
+        left_rev: str,
+        right_path: str,
+        right_rev: str,
+        context: int = 3,
+    ) -> Diff:
+        raise NotImplementedYet("diff lands in P3")
 
     index = static_dir / "index.html" if static_dir else None
 

@@ -56,3 +56,10 @@ class GitMissing(LitePromptError):
     """No usable git executable: absent, or older than lite-prompt needs."""
 
     code = "git_missing"
+
+
+class NotImplementedYet(LitePromptError):
+    """A route whose contract exists before its stage lands (contracts first)."""
+
+    status = 501
+    code = "not_implemented"

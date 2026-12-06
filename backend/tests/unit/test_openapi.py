@@ -24,4 +24,12 @@ def test_openapi_is_current() -> None:
 def test_operation_ids() -> None:
     spec = json.loads(load().spec())
     ids = {op["operationId"] for path in spec["paths"].values() for op in path.values()}
-    assert ids == {"health", "listRepos", "getRepo"}
+    assert ids == {
+        "health",
+        "listRepos",
+        "getRepo",
+        "listPrompts",
+        "listVersions",
+        "getContent",
+        "getDiff",
+    }

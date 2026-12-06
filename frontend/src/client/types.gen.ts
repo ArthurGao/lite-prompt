@@ -5,6 +5,139 @@ export type ClientOptions = {
 };
 
 /**
+ * CategoryDiff
+ */
+export type CategoryDiff = {
+    /**
+     * Added
+     */
+    added: Array<string>;
+    /**
+     * Removed
+     */
+    removed: Array<string>;
+    /**
+     * Unchanged
+     */
+    unchanged: Array<string>;
+};
+
+/**
+ * Content
+ */
+export type Content = {
+    /**
+     * At
+     */
+    at: string;
+    /**
+     * Blob
+     */
+    blob: string | null;
+    /**
+     * Path
+     */
+    path: string;
+    /**
+     * Rev
+     */
+    rev: string;
+    /**
+     * Text
+     */
+    text: string;
+    tokens: TokenCount;
+    variables: Variables | null;
+};
+
+/**
+ * Diff
+ */
+export type Diff = {
+    /**
+     * At
+     */
+    at: string;
+    /**
+     * Coarse
+     */
+    coarse: boolean;
+    /**
+     * Hunks
+     */
+    hunks: Array<Hunk>;
+    /**
+     * Inline Skipped
+     */
+    inline_skipped: boolean;
+    left: Side;
+    /**
+     * Newline Style Changed
+     */
+    newline_style_changed: boolean;
+    right: Side;
+    summary: DiffSummary;
+    tokens: TokenDelta;
+    variables: VariableDiff | null;
+};
+
+/**
+ * DiffLine
+ */
+export type DiffLine = {
+    /**
+     * Kind
+     */
+    kind: 'equal' | 'delete' | 'insert';
+    /**
+     * Left No
+     */
+    left_no: number | null;
+    /**
+     * Right No
+     */
+    right_no: number | null;
+    /**
+     * Spans
+     */
+    spans: Array<Span> | null;
+    /**
+     * Text
+     */
+    text: string;
+    /**
+     * Whitespace Only
+     */
+    whitespace_only: boolean;
+};
+
+/**
+ * DiffSummary
+ */
+export type DiffSummary = {
+    /**
+     * Lines Added
+     */
+    lines_added: number;
+    /**
+     * Lines Changed
+     */
+    lines_changed: number;
+    /**
+     * Lines Removed
+     */
+    lines_removed: number;
+    /**
+     * Words Added
+     */
+    words_added: number;
+    /**
+     * Words Removed
+     */
+    words_removed: number;
+};
+
+/**
  * HTTPValidationError
  */
 export type HttpValidationError = {
@@ -26,6 +159,108 @@ export type Health = {
      * Version
      */
     version: string;
+};
+
+/**
+ * Hunk
+ */
+export type Hunk = {
+    /**
+     * Left Len
+     */
+    left_len: number;
+    /**
+     * Left Start
+     */
+    left_start: number;
+    /**
+     * Lines
+     */
+    lines: Array<DiffLine>;
+    /**
+     * Right Len
+     */
+    right_len: number;
+    /**
+     * Right Start
+     */
+    right_start: number;
+};
+
+/**
+ * Mark
+ */
+export type Mark = {
+    /**
+     * Differs
+     */
+    differs: boolean;
+    /**
+     * Tag
+     */
+    tag: string;
+};
+
+/**
+ * ParseError
+ */
+export type ParseError = {
+    /**
+     * Line
+     */
+    line: number | null;
+    /**
+     * Message
+     */
+    message: string;
+};
+
+/**
+ * PromptList
+ */
+export type PromptList = {
+    /**
+     * At
+     */
+    at: string;
+    /**
+     * Config Error
+     */
+    config_error: string | null;
+    /**
+     * Config Source
+     */
+    config_source: 'default' | 'repo' | 'cli' | 'deploy';
+    /**
+     * Prompts
+     */
+    prompts: Array<PromptSummary>;
+};
+
+/**
+ * PromptSummary
+ */
+export type PromptSummary = {
+    /**
+     * Last Change
+     */
+    last_change: string;
+    /**
+     * Latest Mark
+     */
+    latest_mark: string | null;
+    /**
+     * Modified
+     */
+    modified: boolean;
+    /**
+     * Path
+     */
+    path: string;
+    /**
+     * Versions
+     */
+    versions: number;
 };
 
 /**
@@ -99,6 +334,66 @@ export type RepoSummary = {
 };
 
 /**
+ * Side
+ */
+export type Side = {
+    /**
+     * Path
+     */
+    path: string;
+    /**
+     * Rev
+     */
+    rev: string;
+};
+
+/**
+ * Span
+ */
+export type Span = {
+    /**
+     * End
+     */
+    end: number;
+    /**
+     * Kind
+     */
+    kind: 'equal' | 'delete' | 'insert';
+    /**
+     * Start
+     */
+    start: number;
+};
+
+/**
+ * TokenCount
+ *
+ * An estimate, never exact (design §11): `estimate` None when no tokenizer, with `reason`.
+ */
+export type TokenCount = {
+    /**
+     * Encoding
+     */
+    encoding?: 'o200k_base';
+    /**
+     * Estimate
+     */
+    estimate: number | null;
+    /**
+     * Reason
+     */
+    reason?: string | null;
+};
+
+/**
+ * TokenDelta
+ */
+export type TokenDelta = {
+    left: TokenCount;
+    right: TokenCount;
+};
+
+/**
  * ValidationError
  */
 export type ValidationError = {
@@ -124,6 +419,116 @@ export type ValidationError = {
      * Error Type
      */
     type: string;
+};
+
+/**
+ * VariableDiff
+ */
+export type VariableDiff = {
+    attributes: CategoryDiff;
+    filters: CategoryDiff;
+    left_error: ParseError | null;
+    references: CategoryDiff;
+    right_error: ParseError | null;
+    variables: CategoryDiff;
+};
+
+/**
+ * Variables
+ *
+ * What a template asks of its caller (design §10).
+ */
+export type Variables = {
+    /**
+     * Attributes
+     */
+    attributes: Array<string>;
+    /**
+     * Dynamic References
+     */
+    dynamic_references: number;
+    /**
+     * Filters
+     */
+    filters: Array<string>;
+    parse_error: ParseError | null;
+    /**
+     * References
+     */
+    references: Array<string>;
+    /**
+     * Variables
+     */
+    variables: Array<string>;
+};
+
+/**
+ * Version
+ */
+export type Version = {
+    /**
+     * Author
+     */
+    author: string | null;
+    /**
+     * Blob
+     */
+    blob: string | null;
+    /**
+     * Date
+     */
+    date: string | null;
+    /**
+     * Is Merge
+     */
+    is_merge: boolean;
+    /**
+     * Kind
+     */
+    kind: 'commit' | 'worktree' | 'deleted';
+    /**
+     * Marks
+     */
+    marks: Array<Mark>;
+    /**
+     * Number
+     */
+    number: number | null;
+    /**
+     * Path
+     */
+    path: string;
+    /**
+     * Rev
+     */
+    rev: string;
+    /**
+     * Subject
+     */
+    subject: string | null;
+    tokens: TokenCount | null;
+};
+
+/**
+ * VersionList
+ */
+export type VersionList = {
+    /**
+     * At
+     */
+    at: string;
+    /**
+     * History Start
+     */
+    history_start: 'root' | 'added';
+    /**
+     * Path
+     */
+    path: string;
+    /**
+     * Versions
+     */
+    versions: Array<Version>;
 };
 
 export type HealthData = {
@@ -189,3 +594,175 @@ export type GetRepoResponses = {
 };
 
 export type GetRepoResponse = GetRepoResponses[keyof GetRepoResponses];
+
+export type GetContentData = {
+    body?: never;
+    path: {
+        /**
+         * Repo Id
+         */
+        repo_id: string;
+    };
+    query: {
+        /**
+         * At
+         */
+        at: string;
+        /**
+         * Path
+         */
+        path: string;
+        /**
+         * Rev
+         */
+        rev: string;
+    };
+    url: '/api/repos/{repo_id}/content';
+};
+
+export type GetContentErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type GetContentError = GetContentErrors[keyof GetContentErrors];
+
+export type GetContentResponses = {
+    /**
+     * Successful Response
+     */
+    200: Content;
+};
+
+export type GetContentResponse = GetContentResponses[keyof GetContentResponses];
+
+export type GetDiffData = {
+    body?: never;
+    path: {
+        /**
+         * Repo Id
+         */
+        repo_id: string;
+    };
+    query: {
+        /**
+         * At
+         */
+        at: string;
+        /**
+         * Left Path
+         */
+        left_path: string;
+        /**
+         * Left Rev
+         */
+        left_rev: string;
+        /**
+         * Right Path
+         */
+        right_path: string;
+        /**
+         * Right Rev
+         */
+        right_rev: string;
+        /**
+         * Context
+         */
+        context?: number;
+    };
+    url: '/api/repos/{repo_id}/diff';
+};
+
+export type GetDiffErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type GetDiffError = GetDiffErrors[keyof GetDiffErrors];
+
+export type GetDiffResponses = {
+    /**
+     * Successful Response
+     */
+    200: Diff;
+};
+
+export type GetDiffResponse = GetDiffResponses[keyof GetDiffResponses];
+
+export type ListPromptsData = {
+    body?: never;
+    path: {
+        /**
+         * Repo Id
+         */
+        repo_id: string;
+    };
+    query: {
+        /**
+         * At
+         */
+        at: string;
+    };
+    url: '/api/repos/{repo_id}/prompts';
+};
+
+export type ListPromptsErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type ListPromptsError = ListPromptsErrors[keyof ListPromptsErrors];
+
+export type ListPromptsResponses = {
+    /**
+     * Successful Response
+     */
+    200: PromptList;
+};
+
+export type ListPromptsResponse = ListPromptsResponses[keyof ListPromptsResponses];
+
+export type ListVersionsData = {
+    body?: never;
+    path: {
+        /**
+         * Repo Id
+         */
+        repo_id: string;
+    };
+    query: {
+        /**
+         * At
+         */
+        at: string;
+        /**
+         * Path
+         */
+        path: string;
+    };
+    url: '/api/repos/{repo_id}/versions';
+};
+
+export type ListVersionsErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type ListVersionsError = ListVersionsErrors[keyof ListVersionsErrors];
+
+export type ListVersionsResponses = {
+    /**
+     * Successful Response
+     */
+    200: VersionList;
+};
+
+export type ListVersionsResponse = ListVersionsResponses[keyof ListVersionsResponses];
