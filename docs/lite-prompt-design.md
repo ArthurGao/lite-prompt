@@ -1056,3 +1056,14 @@ to the repo page. The repo page is unchanged.
 - Accepted (owner: a demo, moderate limits): the blob bytes fetched to scan a visitor repo are bounded by count
   (5 000 files, ≤ 1 MB each read), not by bytes; an empty lock file per repo name tried stays in the cache.
 
+
+### 19.6 Guide and highlights (2026-12-07, owner request)
+
+A "How to use" page (`#/guide`, linked from the header): five short steps (open a repo, the prompts pane and its
+labels, versions, compare with L / R, keys), each with "Show me" — it opens the first listed repo on a prompt with at
+least two versions and a highlight request `hl=prompts|code|versions|lr|compare|uncertain`; the named control gets
+an outline that pulses three times (none with reduced motion) and stays until the next click or key (for `lr`, the
+first click moves it on to Compare). A first-visit strip in the versions pane ("New here? Press L on one version and
+R on another, then Compare") flashes the two newest versions' L / R once; dismissed for good through localStorage.
+Frontend only; 23 tests and one e2e (built by a subagent, 22 mutations caught; Codex: one finding rejected with a
+test showing prompt links drop `hl`).

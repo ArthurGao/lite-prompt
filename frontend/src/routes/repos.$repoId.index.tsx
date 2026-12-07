@@ -7,16 +7,34 @@ import { PromptsPane } from '@/components/PromptsPane'
 import { TokenEstimate } from '@/components/TokenEstimate'
 import { VariableChips } from '@/components/VariableChips'
 import { type Side, VersionsPane } from '@/components/VersionsPane'
+import { FirstVisitHint } from '@/components/FirstVisitHint'
 import { LoadError, Loading, MarkChip, WorktreeBadge } from '@/components/ui'
 import { versionLabel, versionSha } from '@/lib/format'
+import { useFirstVisitHint } from '@/lib/hint'
 import { useNextPreviousKeys } from '@/lib/keys'
 import { contentQuery, promptsQuery, versionsQuery } from '@/lib/queries'
 import { fullSymbol, isCode, isUncertain } from '@/lib/prompts'
 import { optionalString, uncertainFlag } from '@/lib/search'
 import { useSnapshot } from '@/lib/snapshot'
+import {
+  type Spot,
+  SpotlightContext,
+  prefersReducedMotion,
+  spotParam,
+  spotClass,
+  useSpotlight,
+} from '@/lib/spotlight'
 
-/** `path` holds the prompt's id (design §18.4); `uncertain=1` lists uncertain code prompts. */
-type RepoPageSearch = { path?: string; rev?: string; left?: string; right?: string; uncertain?: 1 }
+/** `path` holds the prompt's id (design §18.4); `uncertain=1` lists uncertain code prompts; `hl`
+ * names a control to highlight (the guide's "Show me" links, lib/spotlight.ts). */
+type RepoPageSearch = {
+  path?: string
+  rev?: string
+  left?: string
+  right?: string
+  uncertain?: 1
+  hl?: Spot
+}
 
 /**
  * The repo page: prompts · versions · content (design §14). The selected prompt, version and the
@@ -30,6 +48,7 @@ export const Route = createFileRoute('/repos/$repoId/')({
     left: optionalString(search.left),
     right: optionalString(search.right),
     uncertain: uncertainFlag(search.uncertain),
+    hl: spotParam(search.hl),
   }),
   component: RepoPage,
 })
@@ -80,65 +99,77 @@ function RepoPage() {
       replace: true,
     })
 
+  const [hint, dismissHint] = useFirstVisitHint()
+  const spotlight = {
+    spot: useSpotlight(search.hl),
+    flash: hint ? ('lr' as const) : undefined,
+    motion: !prefersReducedMotion(),
+  }
+  const promptsSpot = spotClass('prompts', spotlight)
+  const versionsSpot = spotClass('versions', spotlight)
+
   return (
-    <div className="flex min-h-0 flex-1 flex-col overflow-auto md:flex-row md:overflow-hidden">
-      <nav
-        aria-label="Prompts"
-        className="max-h-72 flex-none overflow-y-auto border-b border-rule bg-surface py-2.5 md:max-h-none md:w-[220px] md:border-r md:border-b-0"
-      >
-        {prompts.isPending ? (
-          <Loading what="prompts" />
-        ) : prompts.isError ? (
-          <LoadError what="prompts" error={prompts.error} />
-        ) : (
-          <PromptsPane
-            repoId={repoId}
-            list={prompts.data}
-            selectedId={id}
-            showUncertain={showUncertain}
-            onToggleUncertain={() =>
-              void navigate({
-                search: (prev) => ({ ...prev, uncertain: showUncertain ? undefined : (1 as const) }),
-                replace: true,
-              })
-            }
-          />
-        )}
-      </nav>
-      <section
-        aria-label="Versions"
-        className="max-h-80 flex-none overflow-y-auto border-b border-rule bg-surface py-2.5 md:max-h-none md:w-[270px] md:border-r md:border-b-0"
-      >
-        {id === undefined ? (
-          prompts.isSuccess && <p className="px-3.5 text-muted">No prompt selected.</p>
-        ) : versions.isPending ? (
-          <Loading what="versions" />
-        ) : versions.isError ? (
-          <LoadError what="versions" error={versions.error} />
-        ) : (
-          <VersionsPane
-            repoId={repoId}
-            list={versions.data}
-            selectedRev={selected?.rev}
-            left={left}
-            right={right}
-            onPick={pick}
-          />
-        )}
-      </section>
-      <section aria-label="Version" className="min-w-0 flex-1 overflow-y-auto px-4.5 py-3.5">
-        {id !== undefined && versions.isSuccess && (
-          <VersionContent
-            repoId={repoId}
-            at={at}
-            id={id}
-            prompt={prompt}
-            version={selected}
-            rev={search.rev}
-          />
-        )}
-      </section>
-    </div>
+    <SpotlightContext.Provider value={spotlight}>
+      <div className="flex min-h-0 flex-1 flex-col overflow-auto md:flex-row md:overflow-hidden">
+        <nav
+          aria-label="Prompts"
+          className={`max-h-72 flex-none overflow-y-auto border-b border-rule bg-surface py-2.5 md:max-h-none md:w-[220px] md:border-r md:border-b-0 ${promptsSpot}`}
+        >
+          {prompts.isPending ? (
+            <Loading what="prompts" />
+          ) : prompts.isError ? (
+            <LoadError what="prompts" error={prompts.error} />
+          ) : (
+            <PromptsPane
+              repoId={repoId}
+              list={prompts.data}
+              selectedId={id}
+              showUncertain={showUncertain}
+              onToggleUncertain={() =>
+                void navigate({
+                  search: (prev) => ({ ...prev, uncertain: showUncertain ? undefined : (1 as const) }),
+                  replace: true,
+                })
+              }
+            />
+          )}
+        </nav>
+        <section
+          aria-label="Versions"
+          className={`max-h-80 flex-none overflow-y-auto border-b border-rule bg-surface py-2.5 md:max-h-none md:w-[270px] md:border-r md:border-b-0 ${versionsSpot}`}
+        >
+          {hint && <FirstVisitHint onDismiss={dismissHint} />}
+          {id === undefined ? (
+            prompts.isSuccess && <p className="px-3.5 text-muted">No prompt selected.</p>
+          ) : versions.isPending ? (
+            <Loading what="versions" />
+          ) : versions.isError ? (
+            <LoadError what="versions" error={versions.error} />
+          ) : (
+            <VersionsPane
+              repoId={repoId}
+              list={versions.data}
+              selectedRev={selected?.rev}
+              left={left}
+              right={right}
+              onPick={pick}
+            />
+          )}
+        </section>
+        <section aria-label="Version" className="min-w-0 flex-1 overflow-y-auto px-4.5 py-3.5">
+          {id !== undefined && versions.isSuccess && (
+            <VersionContent
+              repoId={repoId}
+              at={at}
+              id={id}
+              prompt={prompt}
+              version={selected}
+              rev={search.rev}
+            />
+          )}
+        </section>
+      </div>
+    </SpotlightContext.Provider>
   )
 }
 

@@ -12,6 +12,7 @@ import {
   shortSymbol,
   splitPath,
 } from '@/lib/prompts'
+import { useSpot } from '@/lib/spotlight'
 import { ConfidenceChip, DetectedLabel, LanguageBadge } from './CodePrompt'
 import { Notice, PaneTitle } from './ui'
 
@@ -26,6 +27,7 @@ function PromptLink({
   className,
   title,
   label,
+  spot = '',
   children,
 }: {
   repoId: string
@@ -34,6 +36,7 @@ function PromptLink({
   className: string
   title: string
   label?: string
+  spot?: string
   children: ReactNode
 }) {
   return (
@@ -45,7 +48,7 @@ function PromptLink({
       aria-label={label}
       aria-current={selected ? 'page' : undefined}
       data-detected={prompt.detected_by ?? undefined}
-      className={`${ROW} ${className} ${selected ? SELECTED : ''}`}
+      className={`${ROW} ${className} ${selected ? SELECTED : ''} ${spot}`}
     >
       {children}
     </Link>
@@ -84,7 +87,19 @@ function FileRow({ repoId, prompt, selected }: { repoId: string; prompt: PromptS
 }
 
 /** One code prompt: short symbol (full one in the title), `L<line>`, score and how it was found. */
-function CodeRow({ repoId, prompt, selected }: { repoId: string; prompt: PromptSummary; selected: boolean }) {
+function CodeRow({
+  repoId,
+  prompt,
+  selected,
+  spotted,
+}: {
+  repoId: string
+  prompt: PromptSummary
+  selected: boolean
+  /** This row is the one `hl=code` points at. */
+  spotted: boolean
+}) {
+  const spot = useSpot('code', spotted)
   // the visible row is terse; a screen reader gets the same facts as words
   const label = [
     fullSymbol(prompt),
@@ -102,6 +117,7 @@ function CodeRow({ repoId, prompt, selected }: { repoId: string; prompt: PromptS
       className={`pr-3.5 pl-6 ${isUncertain(prompt) ? 'opacity-70' : ''}`}
       title={fullSymbol(prompt)}
       label={label}
+      spot={spot}
     >
       <span className="flex items-center gap-1.5">
         <span className="mono min-w-0 flex-1 truncate">{shortSymbol(prompt)}</span>
@@ -146,6 +162,10 @@ export function PromptsPane({
       ),
     [list.prompts, showUncertain, selectedId, needle],
   )
+  const uncertainSpot = useSpot('uncertain')
+  // `hl=code` points at the selected code prompt, else the first one listed
+  const shownInCode = groups.flatMap((g) => (g.kind === 'code' ? g.prompts : []))
+  const codeSpotId = (shownInCode.find((p) => p.id === selectedId) ?? shownInCode[0])?.id
   return (
     <>
       <PaneTitle>
@@ -173,7 +193,7 @@ export function PromptsPane({
             showUncertain
               ? 'border-warn-mark/60 bg-warn-wash text-warn-text'
               : 'border-rule-strong bg-raised text-ink-2 hover:bg-hover'
-          }`}
+          } ${uncertainSpot}`}
         >
           Show uncertain ({uncertain})
         </button>
@@ -217,7 +237,12 @@ export function PromptsPane({
                 <ul aria-label={`Prompts in ${group.path}`}>
                   {group.prompts.map((prompt) => (
                     <li key={prompt.id}>
-                      <CodeRow repoId={repoId} prompt={prompt} selected={prompt.id === selectedId} />
+                      <CodeRow
+                        repoId={repoId}
+                        prompt={prompt}
+                        selected={prompt.id === selectedId}
+                        spotted={prompt.id === codeSpotId}
+                      />
                     </li>
                   ))}
                 </ul>

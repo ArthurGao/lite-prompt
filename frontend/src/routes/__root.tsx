@@ -48,6 +48,9 @@ function Shell() {
           <Link to="/" className="font-semibold tracking-tight text-ink">
             lite-prompt
           </Link>
+          <Link to="/guide" className="text-ink-2 hover:text-ink [&.active]:text-ink">
+            How to use
+          </Link>
           {repoMatch && <RepoCrumbs repoId={repoMatch.params.repoId} at={repoMatch.search.at} />}
           {apiBase() && !publicAccess() && (
             <button

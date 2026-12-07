@@ -131,3 +131,30 @@
 .diff-gap {
   background: repeating-linear-gradient(135deg, var(--hover) 0 6px, var(--raised) 6px 12px);
 }
+
+/*
+ * Highlights (lib/spotlight.ts): the control a guide step points at. `hl` is a calm outline in
+ * the accent colour (the focus colour the selected rows already use); `hl-pulse` adds a glow
+ * that pulses three times. Panes take the outline inside their edge, where no neighbour clips
+ * it. Reduced motion: `hl-pulse` is never set, and the base rule stops any animation anyway.
+ */
+.hl {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+nav.hl,
+section.hl {
+  outline-offset: -2px;
+}
+.hl-pulse {
+  animation: hl-pulse 0.9s ease-in-out 3;
+}
+@keyframes hl-pulse {
+  0%,
+  100% {
+    box-shadow: 0 0 0 0 transparent;
+  }
+  50% {
+    box-shadow: 0 0 0 5px color-mix(in srgb, var(--focus) 40%, transparent);
+  }
+}

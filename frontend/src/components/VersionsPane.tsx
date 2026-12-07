@@ -1,6 +1,7 @@
 import { Link } from '@tanstack/react-router'
 import type { Version, VersionList } from '@/client/types.gen'
 import { relativeAge, shortSha, versionLabel, versionSha } from '@/lib/format'
+import { suggestedPicks, useSpot } from '@/lib/spotlight'
 import { MarkChip, PaneTitle } from './ui'
 
 export type Side = 'left' | 'right'
@@ -22,21 +23,25 @@ function PickButton({
   side,
   version,
   picked,
+  suggested,
   onPick,
 }: {
   side: Side
   version: Version
   picked: boolean
+  /** The button the guide and the first-visit hint point at (`hl=lr`). */
+  suggested: boolean
   onPick: (side: Side, rev: string) => void
 }) {
   const style = PICK_STYLE[side]
+  const spot = useSpot('lr', suggested)
   return (
     <button
       type="button"
       aria-pressed={picked}
       aria-label={`${side === 'left' ? 'Left' : 'Right'} side: ${versionLabel(version)}`}
       onClick={() => onPick(side, version.rev)}
-      className={`rounded-[3px] border px-1 text-[11px] leading-4 font-semibold ${picked ? style.on : style.off}`}
+      className={`rounded-[3px] border px-1 text-[11px] leading-4 font-semibold ${picked ? style.on : style.off} ${spot}`}
     >
       {style.letter}
     </button>
@@ -66,6 +71,8 @@ export function VersionsPane({
   const leftVersion = left ? byRev.get(left) : undefined
   const rightVersion = right ? byRev.get(right) : undefined
   const oldest = list.versions.findLast((v) => v.kind === 'commit')
+  const suggested = suggestedPicks(list.versions)
+  const compareSpot = useSpot('compare')
   return (
     <>
       <PaneTitle>
@@ -86,7 +93,7 @@ export function VersionsPane({
               view: 'split' as const,
               full: 0 as const,
             })}
-            className="rounded border border-rule-strong bg-raised px-2 py-0.5 font-medium text-ink hover:bg-hover"
+            className={`rounded border border-rule-strong bg-raised px-2 py-0.5 font-medium text-ink hover:bg-hover ${compareSpot}`}
           >
             Compare{' '}
             <span className="mono text-del-text">{versionLabel(leftVersion)}</span> →{' '}
@@ -136,8 +143,20 @@ export function VersionsPane({
                 </Link>
                 {pickable && (
                   <>
-                    <PickButton side="left" version={version} picked={isLeft} onPick={onPick} />
-                    <PickButton side="right" version={version} picked={isRight} onPick={onPick} />
+                    <PickButton
+                      side="left"
+                      version={version}
+                      picked={isLeft}
+                      suggested={version.rev === suggested.left}
+                      onPick={onPick}
+                    />
+                    <PickButton
+                      side="right"
+                      version={version}
+                      picked={isRight}
+                      suggested={version.rev === suggested.right}
+                      onPick={onPick}
+                    />
                   </>
                 )}
                 <span
