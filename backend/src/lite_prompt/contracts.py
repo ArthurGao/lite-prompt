@@ -1,9 +1,11 @@
 """Request and response models of the API, and the checks a request runs while it is read; the
 OpenAPI spec, and so the frontend's client, comes from these."""
 
+import json
+import re
 from typing import Annotated, Literal
 
-from pydantic import AfterValidator, BaseModel, ConfigDict, Field, model_validator
+from pydantic import AfterValidator, BaseModel, BeforeValidator, ConfigDict, Field, model_validator
 
 from lite_prompt.errors import BadAssist, BadDraft, DraftTooLarge
 
@@ -342,7 +344,9 @@ class DraftPatchRequest(_Model):
 
 # --- P9 assistant (design §20.4, §20.5). The structured answer is also the schema the model
 # answers in; a string or list past its bound is cut to it, never refused (as the review's
-# `reason`), so a long-winded model still gives an answer.
+# `reason`), so a long-winded model still gives an answer. A control character other than a
+# tab, a newline or a carriage return in its text becomes a space, so every answer the server
+# gives is one a draft's follow-up may send back (`check_first_answer`, design §21.6).
 
 MAX_QUOTE = 200
 MAX_SUMMARY = 1_000
@@ -353,17 +357,26 @@ MAX_ISSUES = 8
 MAX_SUGGESTIONS = 5
 
 
+# C0 controls but \t, \n and \r, DEL, and the C1 controls (Codex P9c)
+_CONTROL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]")
+
+
 def _cut(limit: int) -> AfterValidator:
     return AfterValidator(lambda value: value[:limit])
 
 
+def _text(limit: int) -> AfterValidator:
+    """A model's string: control characters (but tabs and line endings) as spaces, then cut."""
+    return AfterValidator(lambda value: _CONTROL.sub(" ", value)[:limit])
+
+
 class Issue(_Model):
     severity: Literal["high", "medium", "low"]
-    quote: Annotated[str, _cut(MAX_QUOTE)] | None = Field(
+    quote: Annotated[str, _text(MAX_QUOTE)] | None = Field(
         description=f"a verbatim excerpt of the prompt, at most {MAX_QUOTE} characters, or null"
     )
-    problem: Annotated[str, _cut(MAX_PROBLEM)]
-    fix: Annotated[str, _cut(MAX_PROBLEM)]
+    problem: Annotated[str, _text(MAX_PROBLEM)]
+    fix: Annotated[str, _text(MAX_PROBLEM)]
 
 
 class AssistResult(_Model):
@@ -372,14 +385,14 @@ class AssistResult(_Model):
     verdict: Literal["good", "mixed", "problems"] | None = Field(
         default=None, description='"good", "mixed" or "problems" for a change; null otherwise'
     )
-    summary: Annotated[str, _cut(MAX_SUMMARY)] = Field(description="one or two sentences")
+    summary: Annotated[str, _text(MAX_SUMMARY)] = Field(description="one or two sentences")
     issues: Annotated[list[Issue], _cut(MAX_ISSUES)] = Field(
         default=[], description=f"at most {MAX_ISSUES}, the most important first"
     )
-    suggestions: Annotated[list[Annotated[str, _cut(MAX_SUGGESTION)]], _cut(MAX_SUGGESTIONS)] = (
+    suggestions: Annotated[list[Annotated[str, _text(MAX_SUGGESTION)]], _cut(MAX_SUGGESTIONS)] = (
         Field(default=[], description=f"at most {MAX_SUGGESTIONS} short improvements")
     )
-    rewrite: Annotated[str, _cut(MAX_REWRITE)] | None = Field(
+    rewrite: Annotated[str, _text(MAX_REWRITE)] | None = Field(
         default=None, description="the full improved text, or null"
     )
 
@@ -426,19 +439,84 @@ class AssistCheck(_Model):
     remaining_today: int
 
 
+MAX_FIRST_ANSWER = (
+    MAX_SUMMARY
+    + MAX_ISSUES * (len("medium") + MAX_QUOTE + 2 * MAX_PROBLEM)
+    + MAX_SUGGESTIONS * MAX_SUGGESTION
+    + MAX_REWRITE
+    + 1_000  # the field names (about 240 characters), the verdict, and a margin
+)
+"""Size of the largest first answer a page sends back (`text_size`): every AssistResult within
+its bounds (33 378 at most) fits (design §21.6)."""
+
+
+MAX_ANSWER_DEPTH = 3  # an answer, its issues, an issue: the containers an AssistResult nests
+
+
+def text_size(value: object, *, max_depth: int | None = None) -> int:
+    """Characters of a JSON value's text: every key and string as its characters (JSON escaping
+    is not counted, so quotes, newlines or tabs cost one each), every other value as its JSON.
+    Walked with a stack, never by recursion; past `max_depth` nested containers: BadAssist."""
+    return _measure(value, max_depth)[0]
+
+
+def _measure(value: object, max_depth: int | None) -> tuple[int, bool]:
+    """`text_size`, and whether a key or string holds a control character (`_CONTROL`): one
+    walk for both."""
+    if isinstance(value, BaseModel):
+        value = value.model_dump(mode="json")
+    size = 0
+    control = False
+    stack: list[tuple[object, int]] = [(value, 0)]
+    while stack:
+        item, depth = stack.pop()
+        if isinstance(item, str):
+            size += len(item)
+            control = control or _CONTROL.search(item) is not None
+        elif isinstance(item, dict | list | tuple):
+            if max_depth is not None and depth >= max_depth:
+                raise BadAssist(f"a first answer nests at most {max_depth} levels")
+            if isinstance(item, dict):
+                keys = [str(key) for key in item]
+                size += sum(len(key) for key in keys)
+                control = control or any(_CONTROL.search(key) for key in keys)
+                item = list(item.values())
+            stack.extend((child, depth + 1) for child in item)
+        else:
+            size += len(json.dumps(item, default=str))
+    return size, control
+
+
+def check_first_answer(first: object) -> object:
+    """A first answer as the page sent it, before its fields are cut to their bounds: one nested
+    deeper than an AssistResult, with a control character other than a tab, a newline or a
+    carriage return (a draft keeps CRLF line endings; any other is six characters once escaped
+    for the model), or one past MAX_FIRST_ANSWER is no answer
+    the server gave."""
+    size, control = _measure(first, MAX_ANSWER_DEPTH)
+    if size > MAX_FIRST_ANSWER:
+        raise BadAssist(f"a first answer is at most {MAX_FIRST_ANSWER} characters of text")
+    if control:
+        raise BadAssist("a first answer has no control character but tabs and line endings")
+    return first
+
+
 class FollowUp(_Model):
     """One follow-up to an earlier answer: a stored one by `answer_id`, or (a draft's, never
-    stored; P9c) the first answer the page holds."""
+    stored; design §21.6) the first answer the page holds, measured before its fields are cut
+    (`text_size`, at most MAX_FIRST_ANSWER)."""
 
     answer_id: str | None = None
-    first_answer: AssistResult | None = None
+    first_answer: Annotated[AssistResult | None, BeforeValidator(check_first_answer)] = None
     question: str = Field(min_length=1, max_length=MAX_QUESTION)
 
 
 class AssistRequest(_Model):
     """A button or a follow-up (design §20.4). `review_change` compares `left` with `right`,
-    `improve` reads `target`; each side is checked against the allow-list like `/diff` and
-    `/content`. A follow-up by `answer_id` reads no side (design §20.9)."""
+    `improve` reads `target`; a version side is checked against the allow-list like `/diff`
+    and `/content`, and at most one side is a draft (design §21.6). A follow-up by `answer_id`
+    reads no side (design §20.9) and names no draft; a draft's follow-up carries the draft
+    again and its `first_answer`."""
 
     code: AssistCode = None
     task: AssistTask
@@ -448,22 +526,29 @@ class AssistRequest(_Model):
     target: Side | DraftSide | None = None
     follow_up: FollowUp | None = None
 
+    @property
+    def drafts(self) -> int:
+        """How many of its sides are drafts."""
+        return sum(isinstance(s, DraftSide) for s in (self.left, self.right, self.target))
+
     @model_validator(mode="after")
     def _fits_its_task(self) -> "AssistRequest":
         follow_up = self.follow_up
         if follow_up is not None and follow_up.answer_id is not None:
             if follow_up.first_answer is not None:
                 raise BadAssist("a follow-up names its answer_id or its first_answer, not both")
+            if self.drafts:
+                raise BadAssist("a draft's answer is not stored: its follow-up has no answer_id")
             return self  # the stored answer holds the sides it was made from
         if self.task == "review_change":
             if self.left is None or self.right is None or self.target is not None:
                 raise BadAssist("review_change takes left and right, no target")
         elif self.target is None or self.left is not None or self.right is not None:
             raise BadAssist("improve takes a target, no left or right")
-        if follow_up is not None:
-            drafted = any(isinstance(s, DraftSide) for s in (self.left, self.right, self.target))
-            if follow_up.first_answer is None or not drafted:
-                raise BadAssist(
-                    "a follow-up names a stored answer_id; first_answer is for a draft's answer"
-                )
+        if self.drafts > 1:
+            raise BadAssist("at most one side is a draft")
+        if follow_up is not None and (follow_up.first_answer is None or not self.drafts):
+            raise BadAssist(
+                "a follow-up names a stored answer_id; first_answer is for a draft's answer"
+            )
         return self

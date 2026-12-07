@@ -1,9 +1,12 @@
-import { useQuery } from '@tanstack/react-query'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { useNavigate } from '@tanstack/react-router'
+import { useCallback } from 'react'
 import type { Side, Version } from '@/client/types.gen'
-import type { DraftBase } from './drafts'
+import { type DraftBase, type UseAsDraftResult, draftKey, rewriteToDraft } from './drafts'
 import { shortSha, versionLabel } from './format'
 import { versionByRev } from './prompts'
 import { WORKTREE, contentQuery, versionsQuery } from './queries'
+import { useSnapshot } from './snapshot'
 
 /** What `useDraftBase` resolves; no query objects, only what the editor and compare page show. */
 export type DraftBaseState = {
@@ -78,4 +81,41 @@ export function describeBase(base: DraftBase | null, versions?: readonly Version
     return `base ${label} is no longer on the main line`
   }
   return `based on ${label} · ${shortSha(base.rev)}`
+}
+
+/** A draft's base on `version` of the prompt at `path`: what Edit and Use as draft record (design §21.2). */
+export function baseOf(path: string, version: Version): DraftBase {
+  return { path, rev: version.rev, number: version.number }
+}
+
+/** Use as draft on an answer's rewrite; the panel asks through `confirm` (its in-app dialog). */
+export type UseAsDraft = (rewrite: string, confirm: () => Promise<boolean>) => Promise<UseAsDraftResult>
+
+/**
+ * Use as draft from a page that is not the draft's editor (design §21.6): `forPrompt(promptId,
+ * base)` puts a rewrite into that prompt's draft on `base` — or, without `base`, into the draft it
+ * already has — then opens the editor on it.
+ */
+export function useRewriteToDraft(repoId: string, at: string): (promptId: string, base?: DraftBase) => UseAsDraft {
+  const { repo } = useSnapshot()
+  const queryClient = useQueryClient()
+  const navigate = useNavigate()
+  return useCallback(
+    (promptId, base) => async (rewrite, confirm) => {
+      const readBase = async (from: DraftBase) => {
+        try {
+          return (await queryClient.fetchQuery(contentQuery(repoId, at, from.path, from.rev))).text
+        } catch {
+          return null // gone or unreadable: counted as edited, so the visitor is asked
+        }
+      }
+      const target = base ? { promptId, base } : { key: draftKey(repo, promptId) }
+      const result = await rewriteToDraft(repo, target, rewrite, confirm, readBase)
+      if (result === 'saved') {
+        void navigate({ to: '/repos/$repoId/draft', params: { repoId }, search: { at, path: promptId } })
+      }
+      return result
+    },
+    [repoId, at, repo, queryClient, navigate],
+  )
 }

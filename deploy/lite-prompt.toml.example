@@ -1,5 +1,6 @@
 # lite-prompt deploy config (design §17.2). Copy to lite-prompt.toml next to compose.yaml.
-# No secrets here: LITE_PROMPT_GITHUB_TOKEN and LITE_PROMPT_PROXY_SECRET come from .env.
+# No secrets here: LITE_PROMPT_GITHUB_TOKEN, LITE_PROMPT_PROXY_SECRET and the assistant's
+# LITE_PROMPT_ASSIST_CODES come from .env.
 
 mode = "served"
 # What the browser sees: the guard allows exactly this Host / Origin. Same host as DOMAIN in

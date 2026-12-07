@@ -3,8 +3,8 @@
 Binding to loopback stops other machines, not the user's own browser: a page can POST to
 127.0.0.1 (CSRF) or rebind its own domain to 127.0.0.1 and read the replies (DNS rebinding).
 So every request needs a loopback Host and, when it has one, a loopback Origin; a write also
-needs the viewer's own Origin, this process's token and a body of at most 4 KB (512 KB on the
-paths the app names), counted as it arrives. No CORS headers are ever sent. Copied from
+needs the viewer's own Origin, this process's token and a body of at most 4 KB (or the limit the
+app names for a path), counted as it arrives. No CORS headers are ever sent. Copied from
 lite-eval `server/guard.py` (itself from llm-gateway's), with lite-prompt's header and limit.
 
 Served mode (design §17.3) replaces the loopback rule: every request must carry the proxy's
@@ -25,8 +25,7 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from lite_prompt.contracts import ErrorBody, ErrorInfo
 
-MAX_BODY = 4 * 1024
-MAX_LARGE_BODY = 512 * 1024  # the paths the app names as taking a large body (design §21.3)
+MAX_BODY = 4 * 1024  # a write's body, unless the app names another limit for its path
 TOKEN_HEADER = "x-lite-prompt-token"
 PROXY_HEADER = "x-lite-prompt-proxy"
 MIN_PROXY_SECRET = 32
@@ -114,7 +113,8 @@ class Guard:
     """Pure ASGI middleware enforcing design §13. `origins`: the viewer's own origins, e.g.
     {"http://127.0.0.1:8780"}; `token`: this process's write token; `served`: served mode's
     settings (then the public origin is the only write origin and `origins` is ignored);
-    `large_body(path)`: whether a write to `path` may carry MAX_LARGE_BODY bytes, not MAX_BODY."""
+    `body_limit(path)`: the bytes a write to `path` may carry (the app's, per path; MAX_BODY by
+    default)."""
 
     def __init__(
         self,
@@ -123,11 +123,11 @@ class Guard:
         origins: set[str],
         token: str,
         served: Served | None = None,
-        large_body: Callable[[str], bool] = lambda _: False,
+        body_limit: Callable[[str], int] = lambda _: MAX_BODY,
     ) -> None:
         self.app = app
         self.served = served
-        self.large_body = large_body
+        self.body_limit = body_limit
         if served is not None:
             origins = {served.public_origin}
         self.origins = {o.rstrip("/").lower() for o in origins}
@@ -226,7 +226,7 @@ class Guard:
 
     async def _bounded(self, scope: Scope, receive: Receive, send: Send, headers: Headers) -> None:
         """A write's body, at most its path's limit however declared, replayed to the app."""
-        limit = MAX_LARGE_BODY if self.large_body(scope["path"]) else MAX_BODY
+        limit = self.body_limit(scope["path"])
         declared = headers.get("content-length")
         if declared is not None and declared.isdigit() and int(declared) > limit:
             await _reply(send, 413, f"a request body is at most {limit} bytes", "too_large")

@@ -155,6 +155,34 @@ def test_draft_side_is_read_as_its_label_names_it(tmp_path: Path) -> None:
     assert analyzed.json()["variables"] is None
 
 
+def test_a_hash_in_a_prompt_files_path_is_no_prompt_in_code(tmp_path: Path) -> None:
+    """Final review M4: a label is a prompt in code only when it is the id of one at the
+    snapshot; a prompt file whose path has a `#` stays a template, as its content is read."""
+    builder = RepoBuilder(tmp_path / "hashes")
+    hashed = "prompts/c#-tips.j2"
+    builder.write(hashed, "Tips for {{ name }}\n")
+    sha = builder.commit("first")
+    api = open_api(builder.root)
+    at = api.sha()
+    known = api.get("content", at=at, path=hashed, rev=sha)
+    assert known["variables"]["variables"] == ["name"]
+    text = "Tips for {{ name }} on {topic}\n"
+    analyzed = post(api, "analyze", {"at": at, "path": hashed, "text": text})
+    assert analyzed.status_code == 200, analyzed.text
+    assert analyzed.json()["variables"]["variables"] == ["name"]
+    r = post(
+        api,
+        "diff",
+        {"at": at, "left": {"path": hashed, "rev": sha}, "right": {"path": hashed, "text": text}},
+    )
+    assert r.status_code == 200, r.text
+    assert r.json()["variables"]["variables"] == {
+        "added": [],
+        "removed": [],
+        "unchanged": ["name"],
+    }
+
+
 def test_two_draft_sides_400(built: tuple[RepoBuilder, str]) -> None:
     builder, _ = built
     api = open_api(builder.root)
@@ -302,8 +330,19 @@ def test_draft_analyze(built: tuple[RepoBuilder, str]) -> None:
         "tokens": {"estimate": 5, "encoding": "o200k_base", "reason": None},
         "variables": None,
     }
-    # a prompt in code (its id names the symbol): placeholders, as its content's variables
-    code = analyze(CODE_ID, "Answer {question} from {ctx.doc}.")
+    # a `path#symbol` label naming no prompt in code at the snapshot: file rules (final review
+    # M4; prompts in code: test_draft_analyze_of_a_prompt_in_code)
+    assert analyze(CODE_ID, "Answer {question} from {ctx.doc}.")["variables"] is None
+
+
+def test_draft_analyze_of_a_prompt_in_code(tmp_path: Path) -> None:
+    """A prompt in code's id (its edit draft's label): placeholders, as its content's variables."""
+    builder, _ = code_repo(tmp_path / "svc")
+    api = open_api(builder.root, scanner=FakeScanner())
+    body = {"at": api.sha(), "path": CODE_ID, "text": "Answer {question} from {ctx.doc}."}
+    r = post(api, "analyze", body)
+    assert r.status_code == 200, r.text
+    code = r.json()
     assert (code["variables"]["variables"], code["variables"]["attributes"]) == (
         ["ctx", "question"],
         ["ctx.doc"],

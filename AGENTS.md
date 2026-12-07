@@ -50,8 +50,11 @@ and get versions and diffs (design §18). **P7b / P7c done (2026-12-07)**: uncer
 model through lite-model (`[review]`; the demo uses the VM's llm-gateway over the host network,
 `deploy/compose.gateway.yaml`); the demo repo carries prompts in a C# service and a TS add-in. **P8 done
 (2026-12-07)**: the home page opens any public GitHub repo (`POST /api/repos`; served mode with `[open] enabled`,
-anonymous clones, the limits of design §19.2, no model review for visitor repos). Next: P6 merge expansion, polish
-and release.
+anonymous clones, the limits of design §19.2, no model review for visitor repos). **P9 done (2026-12-08)**: P9a
+drafts kept in the browser (edit, new prompt, compare, patch; design §21), P9b a model assistant behind access codes
+(`[assist]`, Review this change / Suggest improvements, budgets, stored answers; design §20), P9c both together
+(the assistant on drafts, Use as draft); the demo's `[assist]` steps are in `deploy/README.md`. Next: P6 merge
+expansion, polish and release.
 
 ## Rules
 

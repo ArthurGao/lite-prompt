@@ -226,7 +226,7 @@
       },
       "AssistRequest": {
         "additionalProperties": false,
-        "description": "A button or a follow-up (design §20.4). `review_change` compares `left` with `right`,\n`improve` reads `target`; each side is checked against the allow-list like `/diff` and\n`/content`. A follow-up by `answer_id` reads no side (design §20.9).",
+        "description": "A button or a follow-up (design §20.4). `review_change` compares `left` with `right`,\n`improve` reads `target`; a version side is checked against the allow-list like `/diff`\nand `/content`, and at most one side is a draft (design §21.6). A follow-up by `answer_id`\nreads no side (design §20.9) and names no draft; a draft's follow-up carries the draft\nagain and its `first_answer`.",
         "properties": {
           "at": {
             "title": "At",
@@ -897,7 +897,7 @@
       },
       "FollowUp": {
         "additionalProperties": false,
-        "description": "One follow-up to an earlier answer: a stored one by `answer_id`, or (a draft's, never\nstored; P9c) the first answer the page holds.",
+        "description": "One follow-up to an earlier answer: a stored one by `answer_id`, or (a draft's, never\nstored; design §21.6) the first answer the page holds, measured before its fields are cut\n(`text_size`, at most MAX_FIRST_ANSWER).",
         "properties": {
           "answer_id": {
             "anyOf": [

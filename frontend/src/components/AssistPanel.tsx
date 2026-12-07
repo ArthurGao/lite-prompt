@@ -1,31 +1,50 @@
 import { useMutation, useQuery } from '@tanstack/react-query'
-import { type ReactNode, useId, useMemo, useRef, useState } from 'react'
-import type { AssistAnswer, AssistInfo, AssistRequest, AssistResult, Issue, Side } from '@/client/types.gen'
+import { type ReactNode, useId, useRef, useState } from 'react'
+import type {
+  AssistAnswer,
+  AssistInfo,
+  AssistRequest,
+  AssistResult,
+  DraftSide,
+  Issue,
+  Side,
+} from '@/client/types.gen'
 import { BUTTON, Notice, TONES } from '@/components/ui'
 import { ask, checkCode, forgetCode, readCode, saveCode } from '@/lib/assist'
 import { useCopy } from '@/lib/copy'
+import type { UseAsDraft } from '@/lib/draftBase'
+import type { UseAsDraftResult } from '@/lib/drafts'
 import { errorCode, errorMessage } from '@/lib/errors'
 import { infoQuery } from '@/lib/queries'
+import { ConfirmDialog } from './Dialog'
 
-type Subject =
-  | { task: 'review_change'; sides: { left: Side; right: Side }; target?: never }
-  | { task: 'improve'; target: Side; sides?: never }
+/** What the assistant reads: a known version, or a draft's text under its path label (design §21.3). */
+export type AssistSide = Side | DraftSide
 
-export type AssistPanelProps = Subject & {
+export type AssistPanelProps = {
   repoId: string
   at: string
+  /** **Review this change** from `left` to `right`; at most one side a draft (design §21.6). */
+  review?: { left: AssistSide; right: AssistSide }
+  /** **Suggest improvements** on this version or draft. */
+  improve?: AssistSide
   /** Scrolls the page's text to the first line holding `quote`; false when no line does. */
   onQuote?: (quote: string) => boolean
-  /** P9c: starts a draft from an answer's rewrite (not offered yet). */
-  onUseAsDraft?: (rewrite: string) => void
+  /** **Use as draft** on an answer's rewrite: puts it into the draft it was written for (§21.6). */
+  onUseAsDraft?: UseAsDraft
+}
+
+function isDraftSide(side: AssistSide | null | undefined): side is DraftSide {
+  return side != null && 'text' in side
 }
 
 /**
- * The prompt assistant (design §20.7): a narrow tab beside the diff or the text until opened, then
- * a panel with one button — **Review this change** on a compare, **Suggest improvements** on a
- * version — one structured answer, and one follow-up. Served mode asks for an access code first;
- * local mode needs none. Every model string is rendered as text, never as HTML or Markdown (§20.2).
- * Nothing shows when this viewer has no assistant (`/api/info` says `assist: null`).
+ * The prompt assistant (design §20.7, §21.4): a narrow tab beside the diff, the text or the draft
+ * until opened, then a panel with its buttons — **Review this change** on a compare, **Suggest
+ * improvements** on a version, both on an edit draft — one structured answer, and one follow-up.
+ * Served mode asks for an access code first; local mode needs none. Every model string is rendered
+ * as text, never as HTML or Markdown (§20.2). Nothing shows when this viewer has no assistant
+ * (`/api/info` says `assist: null`).
  */
 export function AssistPanel(props: AssistPanelProps) {
   const info = useQuery(infoQuery())
@@ -33,13 +52,28 @@ export function AssistPanel(props: AssistPanelProps) {
   return assist ? <Assistant assist={assist} {...props} /> : null
 }
 
-const INTRO = {
-  review_change:
-    'A model reads both versions, their diff and commit subjects, and says whether the change does what it means to.',
-  improve: 'A model reads this version and suggests how to write it better.',
-} as const
+function intro({ review, improve }: AssistPanelProps): string {
+  const parts: string[] = []
+  if (review) {
+    parts.push(
+      isDraftSide(review.left) || isDraftSide(review.right)
+        ? 'A model reads both sides and their diff, and says whether the change does what it means to.'
+        : 'A model reads both versions, their diff and commit subjects, and says whether the change does what it means to.',
+    )
+  }
+  if (improve) {
+    parts.push(`A model reads this ${isDraftSide(improve) ? 'draft' : 'version'} and suggests how to write it better.`)
+  }
+  return parts.join(' ')
+}
 
 const LABEL = { review_change: 'Review this change', improve: 'Suggest improvements' } as const
+
+/** A side as it names a subject: a draft by its label only, so typing in it keeps the answer. */
+function sideIdentity(side: AssistSide | undefined): string[] | undefined {
+  if (!side) return undefined
+  return isDraftSide(side) ? [side.path, 'draft'] : [side.path, side.rev]
+}
 
 function Assistant({ assist, ...props }: AssistPanelProps & { assist: AssistInfo }) {
   const needsCode = assist.needs_code
@@ -82,24 +116,19 @@ function Assistant({ assist, ...props }: AssistPanelProps & { assist: AssistInfo
     if (needsCode && errorCode(error) === 'assist_code_invalid') forget()
   }
 
-  // primitives only: the routes rebuild the sides every render, and a new subject remounts Conversation
-  const { task, at } = props
-  const [left, right, target] = [props.sides?.left, props.sides?.right, props.target]
-  const [leftPath, leftRev, rightPath, rightRev] = [left?.path, left?.rev, right?.path, right?.rev]
-  const [targetPath, targetRev] = [target?.path, target?.rev]
-  const subject = useMemo<AssistRequest>(
-    () =>
-      task === 'review_change'
-        ? {
-            task,
-            at,
-            left: { path: leftPath ?? '', rev: leftRev ?? '' },
-            right: { path: rightPath ?? '', rev: rightRev ?? '' },
-          }
-        : { task, at, target: { path: targetPath ?? '', rev: targetRev ?? '' } },
-    [task, at, leftPath, leftRev, rightPath, rightRev, targetPath, targetRev],
-  )
-  const subjectKey = useMemo(() => JSON.stringify(subject), [subject])
+  // what each button sends, with the draft text as it is now; the routes rebuild the sides every
+  // render, so the subject's identity (another version, other sides) is a string, and a new one
+  // remounts Conversation — a draft's later edits do not
+  const { at, review, improve } = props
+  const requests: AssistRequest[] = []
+  if (review) requests.push({ task: 'review_change', at, left: review.left, right: review.right })
+  if (improve) requests.push({ task: 'improve', at, target: improve })
+  const subjectKey = JSON.stringify([
+    at,
+    sideIdentity(review?.left),
+    sideIdentity(review?.right),
+    sideIdentity(improve),
+  ])
   return (
     <>
       {!open && (
@@ -123,7 +152,7 @@ function Assistant({ assist, ...props }: AssistPanelProps & { assist: AssistInfo
             Hide
           </button>
         </div>
-        <p className="m-0 text-ink-2">{INTRO[props.task]} It only advises: nothing is written anywhere.</p>
+        <p className="m-0 text-ink-2">{intro(props)} It only advises: nothing is written to the repository.</p>
         <Access
           needsCode={needsCode}
           ready={ready}
@@ -138,12 +167,13 @@ function Assistant({ assist, ...props }: AssistPanelProps & { assist: AssistInfo
           // a new subject (another version, other sides) starts with no answer
           key={subjectKey}
           repoId={props.repoId}
-          subject={subject}
+          requests={requests}
           code={code}
           ready={ready}
           onAnswer={(answer) => setRemaining(answer.remaining_today)}
           onRefused={refused}
           onQuote={props.onQuote}
+          onUseAsDraft={props.onUseAsDraft}
         />
       </aside>
     </>
@@ -223,23 +253,38 @@ function Access({
   )
 }
 
-/** The button, its answer, and the one follow-up (design §20.7). */
+/**
+ * A follow-up to `answer`, the answer to `sent`: a stored answer by its id (design §20.9); an answer
+ * on a draft, never stored, by resending what was asked — the draft text as it was then, not a
+ * later edit — with the answer itself (§21.6).
+ */
+function followUpRequest(sent: AssistRequest, answer: AssistAnswer, question: string): AssistRequest {
+  const { task, at } = sent
+  if ([sent.left, sent.right, sent.target].some(isDraftSide)) {
+    return { ...sent, follow_up: { first_answer: answer.result, question } }
+  }
+  return { task, at, follow_up: { answer_id: answer.answer_id, question } }
+}
+
+/** The buttons, the answer, and the one follow-up (design §20.7). */
 function Conversation({
   repoId,
-  subject,
+  requests,
   code,
   ready,
   onAnswer,
   onRefused,
   onQuote,
+  onUseAsDraft,
 }: {
   repoId: string
-  subject: AssistRequest
+  requests: AssistRequest[]
   code: string | null
   ready: boolean
   onAnswer: (answer: AssistAnswer) => void
   onRefused: (error: unknown) => void
   onQuote?: (quote: string) => boolean
+  onUseAsDraft?: UseAsDraft
 }) {
   const [question, setQuestion] = useState('')
   // a second click or submit in the same task: the mutation's pending state reaches the page only
@@ -248,23 +293,16 @@ function Conversation({
   const following = useRef(false)
   const withCode = (body: AssistRequest): AssistRequest => (code === null ? body : { ...body, code })
   const followUp = useMutation({
-    mutationFn: ({ answerId, asked }: { answerId: string; asked: string }) =>
-      ask(
-        repoId,
-        withCode({
-          task: subject.task,
-          at: subject.at,
-          follow_up: { answer_id: answerId, question: asked },
-        }),
-      ),
+    mutationFn: ({ request }: { request: AssistRequest; asked: string }) => ask(repoId, withCode(request)),
     onSuccess: onAnswer,
     onError: onRefused,
     onSettled: () => {
       following.current = false
     },
   })
+  // its variables are the request as sent (no code): what a draft's follow-up sends again
   const button = useMutation({
-    mutationFn: () => ask(repoId, withCode(subject)),
+    mutationFn: (request: AssistRequest) => ask(repoId, withCode(request)),
     onMutate: () => {
       followUp.reset()
       setQuestion('')
@@ -276,25 +314,40 @@ function Conversation({
     },
   })
   const answer = button.data
+  const sent = button.variables
   const asked = question.trim()
   return (
     <div className="flex flex-col gap-2.5">
-      <button
-        type="button"
-        disabled={!ready || button.isPending}
-        onClick={() => {
-          if (asking.current) return
-          asking.current = true
-          button.mutate()
-        }}
-        className={`${BUTTON} self-start font-medium`}
-      >
-        {LABEL[subject.task]}
-      </button>
+      <div className="flex flex-wrap gap-1.5">
+        {requests.map((request) => (
+          <button
+            key={request.task}
+            type="button"
+            disabled={!ready || button.isPending}
+            onClick={() => {
+              if (asking.current) return
+              asking.current = true
+              button.mutate(request)
+            }}
+            className={`${BUTTON} font-medium`}
+          >
+            {LABEL[request.task]}
+          </button>
+        ))}
+      </div>
       {button.isPending && <Asking />}
       {button.isError && <Notice tone="error">{errorMessage(button.error)}</Notice>}
-      {answer?.result && <Answer key={answer.answer_id} answer={answer} result={answer.result} onQuote={onQuote} />}
+      {answer?.result && (
+        <Answer
+          key={answer.answer_id}
+          answer={answer}
+          result={answer.result}
+          onQuote={onQuote}
+          onUseAsDraft={onUseAsDraft}
+        />
+      )}
       {answer &&
+        sent &&
         (followUp.isSuccess ? (
           <div className="flex flex-col gap-1.5 border-t border-rule pt-2.5">
             <p className="m-0 text-ink-2">
@@ -310,7 +363,7 @@ function Conversation({
               e.preventDefault()
               if (!asked || !ready || following.current) return
               following.current = true
-              followUp.mutate({ answerId: answer.answer_id, asked })
+              followUp.mutate({ request: followUpRequest(sent, answer, asked), asked })
             }}
             className="flex flex-col gap-1.5 border-t border-rule pt-2.5"
           >
@@ -363,10 +416,12 @@ function Answer({
   answer,
   result,
   onQuote,
+  onUseAsDraft,
 }: {
   answer: AssistAnswer
   result: AssistResult
   onQuote?: (quote: string) => boolean
+  onUseAsDraft?: UseAsDraft
 }) {
   const issues = result.issues ?? []
   const suggestions = result.suggestions ?? []
@@ -406,7 +461,7 @@ function Answer({
           </ul>
         </AnswerPart>
       )}
-      {result.rewrite && <Rewrite text={result.rewrite} />}
+      {result.rewrite && <Rewrite text={result.rewrite} onUseAsDraft={onUseAsDraft} />}
       <p data-testid="answer-footer" className="m-0 text-[11px] text-muted" title={`model backend: ${answer.model.backend}`}>
         {footer.join(' · ')}
       </p>
@@ -459,9 +514,37 @@ function IssueItem({ issue, onQuote }: { issue: Issue; onQuote?: (quote: string)
   )
 }
 
-/** The suggested rewrite in a mono block, with Copy. */
-function Rewrite({ text }: { text: string }) {
+/**
+ * Why Use as draft did not put the rewrite in; nothing to say when it did or was declined. No
+ * `too_large`: a rewrite is at most 12 000 characters (design §20.5), a draft 100 000.
+ */
+const NOT_USED: Partial<Record<UseAsDraftResult, string>> = {
+  missing: 'This draft is no longer in this browser.',
+  unavailable: 'Not saved: this browser cannot keep drafts.',
+}
+
+/** The suggested rewrite in a mono block, with Copy and, where the page has a draft for it, Use as draft. */
+function Rewrite({ text, onUseAsDraft }: { text: string; onUseAsDraft?: UseAsDraft }) {
   const { copied, copy } = useCopy()
+  // the open dialog's answer, while Use as draft waits for it
+  const [asking, setAsking] = useState<((replace: boolean) => void) | null>(null)
+  const [notUsed, setNotUsed] = useState<string | null>(null)
+  const using = useRef(false) // one Use as draft at a time (a double click)
+  const confirm = () => new Promise<boolean>((resolve) => setAsking(() => resolve))
+  const settle = (replace: boolean) => {
+    asking?.(replace)
+    setAsking(null)
+  }
+  const use = async (apply: UseAsDraft) => {
+    if (using.current) return
+    using.current = true
+    setNotUsed(null)
+    try {
+      setNotUsed(NOT_USED[await apply(text, confirm)] ?? null)
+    } finally {
+      using.current = false
+    }
+  }
   return (
     <AnswerPart title="Rewrite">
       <pre
@@ -470,16 +553,36 @@ function Rewrite({ text }: { text: string }) {
       >
         {text}
       </pre>
-      <span className="flex items-center gap-2">
+      <span className="flex flex-wrap items-center gap-2">
         <button type="button" onClick={() => void copy(text)} className={BUTTON}>
           Copy
         </button>
+        {onUseAsDraft && (
+          <button
+            type="button"
+            title="Put this text into the prompt’s draft, kept only in this browser"
+            onClick={() => void use(onUseAsDraft)}
+            className={BUTTON}
+          >
+            Use as draft
+          </button>
+        )}
         {copied && (
           <span role="status" className="text-[11px] text-muted">
             {copied}
           </span>
         )}
       </span>
+      {notUsed && <Notice tone="error">{notUsed}</Notice>}
+      {asking && (
+        <ConfirmDialog
+          title="Replace the draft?"
+          body="The prompt’s draft has edits. Its text is replaced by this rewrite, in this browser only."
+          confirmLabel="Replace"
+          onConfirm={() => settle(true)}
+          onCancel={() => settle(false)}
+        />
+      )}
     </AnswerPart>
   )
 }

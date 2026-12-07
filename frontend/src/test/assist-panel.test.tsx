@@ -1,4 +1,4 @@
-import { fireEvent, screen, waitFor, within } from '@testing-library/react'
+import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { AppInfo, AssistAnswer, AssistResult } from '@/client/types.gen'
 import { CODE_KEY, findQuote, forgetCode, quoteNeedle, readCode, saveCode } from '@/lib/assist'
@@ -16,7 +16,9 @@ import {
   servedInfo,
   versions,
 } from '@/test/fixtures'
-import { type Reply, type RequestHandler, mockApi, renderApp } from '@/test/render'
+import { AssistPanel } from '@/components/AssistPanel'
+import { type Draft, type UseAsDraftResult, draftKey, loadDraft, saveDraft } from '@/lib/drafts'
+import { type Reply, type RequestHandler, mockApi, renderApp, renderWithRouter } from '@/test/render'
 
 /* The assistant panel (design §20.7) on the compare page and on a version's content view. Only
  * `fetch` is mocked; the answers are made up. */
@@ -87,6 +89,7 @@ function assistApi({
       if (url.pathname === `${base}/assist`) {
         return body.follow_up ? { body: FOLLOW_UP } : ask(body)
       }
+      if (url.pathname === `${base}/draft/diff`) return { body: diff }
       return undefined
     }
     switch (url.pathname) {
@@ -122,6 +125,7 @@ const scrolled = vi.fn()
 
 beforeEach(() => {
   localStorage.removeItem(CODE_KEY)
+  for (const key of Object.keys(localStorage)) if (key.startsWith('lite-prompt:draft:')) localStorage.removeItem(key)
   // jsdom lays nothing out and has no scrollIntoView: record which element was asked to scroll
   scrolled.mockReset()
   Element.prototype.scrollIntoView = function (this: Element) {
@@ -482,5 +486,163 @@ describe('assistant panel', () => {
     expect(await within(panel).findByRole('alert')).toHaveTextContent('this assistant code is not valid')
     expect(localStorage.getItem(CODE_KEY)).toBeNull()
     expect(within(panel).getByLabelText('Assistant code')).toBeInTheDocument()
+  })
+})
+
+/* P9c (design §21.6): the panel beside a draft, and Use as draft on an answer's rewrite. */
+
+const DRAFT_KEY = draftKey(repo, PATH)
+const STAMP = '2026-12-07T10:00:00Z'
+const ON_V2 = { path: PATH, rev: V2, number: 2 }
+const ON_V3 = { path: PATH, rev: V3, number: 3 }
+
+function stored(text: string, base = ON_V2): Draft {
+  return { text, base, created: STAMP, updated: STAMP }
+}
+
+const draftCompareUrl = (left: string, right: string) =>
+  `/repos/${REPO_ID}/compare?at=${SHA_NOW}&left_path=${p}&left_rev=${left}&right_path=${p}&right_rev=${right}`
+
+/** Opens the panel, presses `button` and waits for the answer; returns the panel. */
+async function answered(button: string) {
+  const panel = await openPanel()
+  await within(panel).findByText('local · 99 left today')
+  fireEvent.click(within(panel).getByRole('button', { name: button }))
+  await within(panel).findByText(RESULT.summary)
+  return panel
+}
+
+describe('Use as draft', () => {
+  it('content view: with no draft, creates one on the version shown and opens it in the editor', async () => {
+    mockApi(assistApi({ ask: () => ({ body: answer({ task: 'improve' }) }) }).handler)
+    const { router } = renderApp(contentUrl)
+    const panel = await answered('Suggest improvements')
+    fireEvent.click(within(panel).getByRole('button', { name: 'Use as draft' }))
+
+    await waitFor(() => expect(router.state.location.pathname).toBe(`/repos/${REPO_ID}/draft`))
+    expect(router.state.location.search).toEqual({ at: SHA_NOW, path: PATH })
+    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(loadDraft(DRAFT_KEY)).toMatchObject({ text: RESULT.rewrite, base: ON_V3 })
+    await waitFor(() => expect(screen.getByRole('textbox', { name: 'Draft text' })).toHaveValue(RESULT.rewrite))
+  })
+
+  it('compare: targets the right side; a draft with edits is replaced only after the dialog', async () => {
+    const edited = stored('Edited by hand.\n')
+    saveDraft(DRAFT_KEY, edited)
+    mockApi(assistApi().handler)
+    const { router } = renderApp(compareUrl)
+    const panel = await answered('Review this change')
+
+    fireEvent.click(within(panel).getByRole('button', { name: 'Use as draft' }))
+    const dialog = await screen.findByRole('dialog', { name: 'Replace the draft?' })
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }))
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    expect(loadDraft(DRAFT_KEY)).toEqual(edited)
+    expect(router.state.location.pathname).toBe(`/repos/${REPO_ID}/compare`)
+
+    fireEvent.click(within(panel).getByRole('button', { name: 'Use as draft' }))
+    const again = await screen.findByRole('dialog', { name: 'Replace the draft?' })
+    fireEvent.click(within(again).getByRole('button', { name: 'Replace' }))
+    await waitFor(() => expect(router.state.location.pathname).toBe(`/repos/${REPO_ID}/draft`))
+    expect(router.state.location.search).toEqual({ at: SHA_NOW, path: PATH })
+    expect(loadDraft(DRAFT_KEY)).toMatchObject({ text: RESULT.rewrite, base: ON_V3 }) // right: v3
+  })
+
+  it('compare: replaces a draft whose text is still its base’s at once', async () => {
+    saveDraft(DRAFT_KEY, stored(content(V2).text)) // created from v2, never edited
+    mockApi(assistApi().handler)
+    const { router } = renderApp(compareUrl)
+    const panel = await answered('Review this change')
+    fireEvent.click(within(panel).getByRole('button', { name: 'Use as draft' }))
+    await waitFor(() => expect(router.state.location.pathname).toBe(`/repos/${REPO_ID}/draft`))
+    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(loadDraft(DRAFT_KEY)).toMatchObject({ text: RESULT.rewrite, base: ON_V3 })
+  })
+
+  it('draft on the right: reviews the draft’s text, follows up on what was asked, and fills that draft', async () => {
+    saveDraft(DRAFT_KEY, stored('Draft text.\n'))
+    const { handler, posts } = assistApi()
+    mockApi(handler)
+    const { router } = renderApp(draftCompareUrl(V2, 'DRAFT'))
+    const panel = await answered('Review this change')
+    const sides = { left: { path: PATH, rev: V2 }, right: { path: PATH, text: 'Draft text.\n' } }
+    expect(posts.at(-1)?.body).toEqual({ task: 'review_change', at: SHA_NOW, ...sides })
+    expect(within(panel).getByTestId('answer-footer').textContent).toBe('claude-sub')
+
+    // the draft changes after the answer: the follow-up still sends the text the answer is about
+    act(() => {
+      saveDraft(DRAFT_KEY, stored('Draft text, edited later.\n'))
+    })
+    fireEvent.change(within(panel).getByPlaceholderText('Ask a follow-up…'), { target: { value: 'why?' } })
+    fireEvent.click(within(panel).getByRole('button', { name: 'Ask' }))
+    await within(panel).findByText(FOLLOW_UP.text!)
+    expect(posts.at(-1)?.body).toEqual({
+      task: 'review_change',
+      at: SHA_NOW,
+      ...sides,
+      follow_up: { first_answer: RESULT, question: 'why?' },
+    })
+
+    fireEvent.click(within(panel).getByRole('button', { name: 'Use as draft' }))
+    fireEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Replace' }))
+    await waitFor(() => expect(router.state.location.pathname).toBe(`/repos/${REPO_ID}/draft`))
+    expect(router.state.location.search).toEqual({ at: SHA_NOW, path: PATH })
+    expect(loadDraft(DRAFT_KEY)).toMatchObject({ text: RESULT.rewrite, base: ON_V2, created: STAMP })
+  })
+
+  it('draft on the left: reviews it against the right version, whose draft takes the rewrite', async () => {
+    saveDraft(DRAFT_KEY, stored('Draft text.\n'))
+    const { handler, posts } = assistApi()
+    mockApi(handler)
+    const { router } = renderApp(draftCompareUrl('DRAFT', V3))
+    const panel = await answered('Review this change')
+    expect(posts.at(-1)?.body).toEqual({
+      task: 'review_change',
+      at: SHA_NOW,
+      left: { path: PATH, text: 'Draft text.\n' },
+      right: { path: PATH, rev: V3 },
+    })
+    fireEvent.click(within(panel).getByRole('button', { name: 'Use as draft' }))
+    fireEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Replace' }))
+    await waitFor(() => expect(router.state.location.pathname).toBe(`/repos/${REPO_ID}/draft`))
+    expect(loadDraft(DRAFT_KEY)).toMatchObject({ text: RESULT.rewrite, base: ON_V3 })
+  })
+
+  it('offers no Use as draft on an answer without a rewrite', async () => {
+    mockApi(assistApi({ ask: () => ({ body: answer({ result: { ...RESULT, rewrite: null } }) }) }).handler)
+    renderApp(compareUrl)
+    const panel = await answered('Review this change')
+    expect(within(panel).queryByRole('button', { name: 'Use as draft' })).toBeNull()
+    expect(within(panel).queryByLabelText('Suggested rewrite')).toBeNull()
+  })
+})
+
+/* Final review I2: what Use as draft says when the rewrite did not go in (design §21.6). */
+describe('Use as draft notices', () => {
+  it.each<[UseAsDraftResult, string | null]>([
+    ['missing', 'This draft is no longer in this browser.'],
+    ['unavailable', 'Not saved: this browser cannot keep drafts.'],
+    ['saved', null],
+    ['cancelled', null],
+  ])('%s: %s', async (result, notice) => {
+    mockApi(assistApi().handler)
+    const onUseAsDraft = vi.fn(() => Promise.resolve(result))
+    const review = { left: { path: PATH, rev: V2 }, right: { path: PATH, rev: V3 } }
+    await renderWithRouter(
+      <AssistPanel repoId={REPO_ID} at={SHA_NOW} review={review} onUseAsDraft={onUseAsDraft} />,
+    )
+    const panel = await answered('Review this change')
+    fireEvent.click(within(panel).getByRole('button', { name: 'Use as draft' }))
+    await waitFor(() => expect(onUseAsDraft).toHaveBeenCalledTimes(1))
+    expect(onUseAsDraft.mock.calls[0]).toEqual([RESULT.rewrite, expect.any(Function)])
+    if (notice === null) {
+      // the click settled: a second one may run (one Use as draft at a time while it is open)
+      fireEvent.click(within(panel).getByRole('button', { name: 'Use as draft' }))
+      await waitFor(() => expect(onUseAsDraft).toHaveBeenCalledTimes(2))
+      expect(within(panel).queryByRole('alert')).toBeNull()
+      expect(within(panel).queryByText(/browser/)).toBeNull()
+    } else {
+      expect((await within(panel).findByRole('alert')).textContent).toBe(notice)
+    }
   })
 })

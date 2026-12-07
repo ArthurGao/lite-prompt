@@ -135,8 +135,10 @@ export type AssistLimits = {
  * AssistRequest
  *
  * A button or a follow-up (design §20.4). `review_change` compares `left` with `right`,
- * `improve` reads `target`; each side is checked against the allow-list like `/diff` and
- * `/content`. A follow-up by `answer_id` reads no side (design §20.9).
+ * `improve` reads `target`; a version side is checked against the allow-list like `/diff`
+ * and `/content`, and at most one side is a draft (design §21.6). A follow-up by `answer_id`
+ * reads no side (design §20.9) and names no draft; a draft's follow-up carries the draft
+ * again and its `first_answer`.
  */
 export type AssistRequest = {
     /**
@@ -498,7 +500,8 @@ export type ErrorInfo = {
  * FollowUp
  *
  * One follow-up to an earlier answer: a stored one by `answer_id`, or (a draft's, never
- * stored; P9c) the first answer the page holds.
+ * stored; design §21.6) the first answer the page holds, measured before its fields are cut
+ * (`text_size`, at most MAX_FIRST_ANSWER).
  */
 export type FollowUp = {
     /**

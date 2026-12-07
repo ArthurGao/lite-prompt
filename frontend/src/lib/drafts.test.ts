@@ -3,11 +3,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   type Draft,
   discardDraft,
+  draftEdited,
   draftKey,
   listDrafts,
   loadDraft,
   newDraftKey,
   newDraftPathError,
+  rewriteToDraft,
   saveDraft,
   useDraft,
   useDrafts,
@@ -135,6 +137,103 @@ describe('withBaseNewlines', () => {
   it('leaves text alone for an LF or missing base', () => {
     expect(withBaseNewlines('a\nb\n', 'x\ny\n')).toBe('a\nb\n')
     expect(withBaseNewlines('a\nb\n', null)).toBe('a\nb\n')
+  })
+})
+
+describe('draftEdited', () => {
+  it('compares an edit draft with its base text in the base’s newline style', () => {
+    const base = { path: 'p.j2', rev: 'abc', number: 2 }
+    expect(draftEdited('a\nb\n', base, 'a\r\nb\r\n')).toBe(false)
+    expect(draftEdited('a\nc\n', base, 'a\r\nb\r\n')).toBe(true)
+    expect(draftEdited('a\n', base, null)).toBe(true) // an unreadable base: ask
+  })
+  it('counts any text of a new prompt as an edit', () => {
+    expect(draftEdited('', null, null)).toBe(false)
+    expect(draftEdited('x', null, null)).toBe(true)
+  })
+})
+
+describe('rewriteToDraft', () => {
+  const V2 = { path: 'prompts/p1.j2', rev: '2'.repeat(40), number: 2 }
+  const V3 = { path: 'prompts/p1.j2', rev: '3'.repeat(40), number: 3 }
+  const KEY = draftKey(REPO, 'prompts/p1.j2')
+  const BASE_TEXT = 'Base text.\n'
+  const readBase = vi.fn(async () => BASE_TEXT)
+
+  beforeEach(() => readBase.mockClear())
+
+  it('creates the prompt’s draft on the given base at once when there is none', async () => {
+    const confirm = vi.fn(async () => true)
+    expect(await rewriteToDraft(REPO, { promptId: 'prompts/p1.j2', base: V3 }, 'Rewrite.\n', confirm, readBase)).toBe(
+      'saved',
+    )
+    expect(confirm).not.toHaveBeenCalled()
+    expect(loadDraft(KEY)).toMatchObject({ text: 'Rewrite.\n', base: V3 })
+  })
+
+  it('replaces a draft without edits at once, on the new base', async () => {
+    saveDraft(KEY, draft(BASE_TEXT, V2))
+    const confirm = vi.fn(async () => false)
+    expect(await rewriteToDraft(REPO, { promptId: 'prompts/p1.j2', base: V3 }, 'Rewrite.\n', confirm, readBase)).toBe(
+      'saved',
+    )
+    expect(confirm).not.toHaveBeenCalled()
+    expect(readBase).toHaveBeenCalledWith(V2)
+    expect(loadDraft(KEY)).toMatchObject({ text: 'Rewrite.\n', base: V3 })
+  })
+
+  it('replaces a draft with edits only when confirmed', async () => {
+    saveDraft(KEY, draft('Edited.\n', V2))
+    const no = vi.fn(async () => false)
+    expect(await rewriteToDraft(REPO, { promptId: 'prompts/p1.j2', base: V3 }, 'Rewrite.\n', no, readBase)).toBe(
+      'cancelled',
+    )
+    expect(no).toHaveBeenCalledTimes(1)
+    expect(loadDraft(KEY)).toEqual(draft('Edited.\n', V2))
+
+    const yes = vi.fn(async () => true)
+    expect(await rewriteToDraft(REPO, { promptId: 'prompts/p1.j2', base: V3 }, 'Rewrite.\n', yes, readBase)).toBe(
+      'saved',
+    )
+    expect(yes).toHaveBeenCalledTimes(1)
+    expect(loadDraft(KEY)).toMatchObject({ text: 'Rewrite.\n', base: V3 })
+  })
+
+  it('puts the rewrite into a draft named by its key, keeping its base and creation time', async () => {
+    saveDraft(KEY, draft('Edited.\n', V2))
+    const yes = vi.fn(async () => true)
+    expect(await rewriteToDraft(REPO, { key: KEY }, 'Rewrite.\n', yes, readBase)).toBe('saved')
+    expect(yes).toHaveBeenCalledTimes(1)
+    const kept = loadDraft(KEY)
+    expect(kept).toMatchObject({ text: 'Rewrite.\n', base: V2, created: '2026-12-07T10:00:00Z' })
+    expect(kept?.updated).not.toBe('2026-12-07T10:05:00Z')
+  })
+
+  it('asks before replacing a new-prompt draft with text, and says when a keyed draft is gone', async () => {
+    const key = newDraftKey(REPO, 'prompts/new.txt')
+    saveDraft(key, draft('Typed.\n'))
+    const no = vi.fn(async () => false)
+    expect(await rewriteToDraft(REPO, { key }, 'Rewrite.\n', no, readBase)).toBe('cancelled')
+    expect(readBase).not.toHaveBeenCalled()
+    expect(loadDraft(key)?.text).toBe('Typed.\n')
+
+    discardDraft(key)
+    expect(await rewriteToDraft(REPO, { key }, 'Rewrite.\n', no, readBase)).toBe('missing')
+    expect(loadDraft(key)).toBeNull()
+  })
+
+  it('asks when the base cannot be read, and says when storage refuses', async () => {
+    saveDraft(KEY, draft(BASE_TEXT, V2))
+    const yes = vi.fn(async () => true)
+    const unreadable = vi.fn(async () => null)
+    vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+      throw new DOMException('quota', 'QuotaExceededError')
+    })
+    expect(await rewriteToDraft(REPO, { promptId: 'prompts/p1.j2', base: V3 }, 'Rewrite.\n', yes, unreadable)).toBe(
+      'unavailable',
+    )
+    expect(yes).toHaveBeenCalledTimes(1)
+    expect(loadDraft(KEY)?.text).toBe(BASE_TEXT)
   })
 })
 

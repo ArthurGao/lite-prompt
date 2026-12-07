@@ -9,8 +9,8 @@ checks the password on every path and adds the proxy secret the app requires on 
 | `Dockerfile` | page built with Node 22 → Python 3.12 slim + git; non-root (uid 10001); health check on loopback |
 | `compose.yaml` | `lite-prompt` (no `ports:`, read-only root, `/data` volume, config mounted read-only) + `caddy` (80/443) |
 | `Caddyfile` | `basic_auth` on `/*`, `header_up X-Lite-Prompt-Proxy` |
-| `.env.example` | `DOMAIN`, `BASIC_AUTH_USER`, `BASIC_AUTH_HASH`, `LITE_PROMPT_PROXY_SECRET`, `LITE_PROMPT_GITHUB_TOKEN` |
-| `lite-prompt.toml.example` | `mode = "served"`, `public_origin`, `refresh_minutes`, `[[repos]]` |
+| `.env.example` | `DOMAIN`, `BASIC_AUTH_USER`, `BASIC_AUTH_HASH`, `LITE_PROMPT_PROXY_SECRET`, `LITE_PROMPT_GITHUB_TOKEN`, `LITE_PROMPT_ASSIST_CODES` |
+| `lite-prompt.toml.example` | `mode = "served"`, `public_origin`, `refresh_minutes`, `[[repos]]`; commented `[open]`, `[review]`, `[assist]` |
 | `compose.rehearsal.yaml` | a rehearsal on the dev machine: Caddy on `127.0.0.1:8783` / `8784` only |
 
 The app refuses to start without `public_origin` in the config and a `LITE_PROMPT_PROXY_SECRET` of at
@@ -73,6 +73,37 @@ gateway's own daily limits still apply):
 Switching off: `systemctl --user disable --now llmgw`; then either remove `[review]` (or leave it: failed
 calls keep candidates "uncertain"), and `claude auth logout` before anyone else uses the host
 (`KB/global/accounts/oracle-vm/`). Dropping the overlay from `COMPOSE_FILE` returns to the bridge network.
+
+## Model assistant behind access codes (P9, design §20)
+
+Optional: **Review this change** on the compare page and **Suggest improvements** on a prompt (and on a
+draft), answered by a model, only for people holding an access code; each code has its own daily budget,
+and all codes share one (`calls_per_code_per_day = 30`, `calls_per_day = 100` by default). The demo uses
+the host's llm-gateway, as the model review does: the overlay and `LITE_PROMPT_GATEWAY_TOKEN` from the
+section above must be in place.
+
+1. **Codes.** Make one per person who may ask, e.g. the owner's and the hiring manager's:
+   `python3 -c "import secrets; print(secrets.token_urlsafe(24))"` (run it twice). In `.env`:
+   `LITE_PROMPT_ASSIST_CODES=owner:<first code>,hm:<second code>` — `name:code` pairs, a name of a-z, 0-9
+   and - (it shows in logs and on the page, the code never does), a code of at least 20 characters with no
+   comma, colon or whitespace. Compose passes this variable to the app only.
+2. **Config.** In `lite-prompt.toml`, uncomment the `[assist]` block of the example (with its
+   `[assist.models]` and backend tables).
+3. **Restart.** `docker compose up -d --wait` (the changed `.env` recreates the app, which reads the codes at
+   start; with `[assist]` and no valid code it refuses to start, naming the variable, never a value). Check:
+   `curl -s [-u '<user>:<password>'] https://<DOMAIN>/api/info | jq .assist` → `needs_code: true` and the
+   limits; `null` means `[assist]` is not on.
+4. **Hand out a code** out of band. The hiring manager opens a compare (two versions picked with L / R) or a
+   prompt's version, clicks the **Assistant** tab on the right, pastes the code into **Assistant code** and
+   presses **Use code**; the panel then shows `hm · N left today` and the buttons. The browser keeps the code
+   (`localStorage`) until **Forget code**.
+
+Revoking a code: remove its pair from `LITE_PROMPT_ASSIST_CODES` (or replace the code), then
+`docker compose up -d --wait`. The next request with the old code is refused (403), and the page forgets it
+and asks for a code again. Switching the assistant off: comment out `[assist]`, then
+`docker compose restart lite-prompt` (a config-only change does not recreate the container); the page then
+shows no panel. Budgets reset at 00:00 UTC; ten wrong codes from one address lock that address out for an
+hour, a right code included.
 
 ## Rehearsal on the dev machine
 

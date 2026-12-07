@@ -15,12 +15,12 @@
 - Read-only for repositories: no route writes to a repo; draft text is never written to disk, cache or log (§21.1).
 - `git.py` stays the only module that runs git in `src/` (tests may run git through `tests/repo_builder.py`).
 - Rule 4: the frontend never computes a diff; draft diffs come from `POST /draft/diff`.
-- Draft text ≤ **100 000 characters** → else 400 `draft_too_large`. Request body ≤ **512 KB** on paths `/api/repos/{id}/draft/*` and `/api/repos/{id}/assist`; every other POST keeps **4 KB** (`guard.MAX_BODY`).
+- Draft text ≤ **100 000 characters** → else 400 `draft_too_large`. Request body ≤ **512 KB** on paths `/api/repos/{id}/draft/*` and ≤ **640 KB** on `/api/repos/{id}/assist` (the largest legal draft follow-up measures 538 725 bytes; Task 13 fix rounds 0–1); every other POST keeps **4 KB** (`guard.MAX_BODY`).
 - At most one draft side per compare; two → 400 `bad_request`.
 - Draft requests in served mode: **60 per IP per minute** → 429 `rate_limited`.
 - `[assist]` defaults: `calls_per_code_per_day = 30`, `calls_per_day = 100`, `calls_per_ip_per_minute = 5`, `bad_codes_per_ip_per_hour = 10`, `codes_env = "LITE_PROMPT_ASSIST_CODES"`; code names `[a-z0-9-]{1,32}`, codes ≥ 20 characters; budgets reset 00:00 UTC.
 - Busy: at most **2** assistant model calls in flight per process → 429 `assist_busy`.
-- Caps in the data block: each text **12 000** chars, diff **12 000**, code context **2 000**, subjects **20 × 200**; follow-up question ≤ **1 000**; follow-up answer shown ≤ **4 000**; `first_answer` ≤ **20 000** chars as JSON.
+- Caps in the data block: each text **12 000** chars, diff **12 000**, code context **2 000**, subjects **20 × 200**; follow-up question ≤ **1 000**; follow-up answer shown ≤ **4 000**; `first_answer` ≤ **34 148** characters of text as sent (`contracts.MAX_FIRST_ANSWER`, derived from the answer's bounds: keys and strings counted before the cuts, JSON escaping not counted; the largest legal answer is 33 378), within `/assist`'s 640 KB body cap.
 - Structured answer bounds: `issues` ≤ 8, `suggestions` ≤ 5, `quote` ≤ 200, `rewrite` ≤ 12 000; over-long strings are cut, not rejected.
 - Error codes and fixed messages exactly as §20.4: `assist_disabled` 404, `assist_code_invalid` 403, `assist_quota` 429 (names the limit and reset), `assist_busy` 429, `assist_failed` 502 "the model did not answer, try again", `answer_not_found` 404; drafts: `draft_too_large` 400, `not_a_file` 400.
 - Codes never appear in a log line, a response, the repo or a URL. Model output is rendered as plain text only.
@@ -70,7 +70,7 @@
 - Test: `backend/tests/unit/test_guard.py`
 
 **Interfaces:**
-- Produces: `MAX_BODY = 4 * 1024` (unchanged), `MAX_DRAFT_BODY = 512 * 1024`; `body_limit(path: str) -> int` — `MAX_DRAFT_BODY` when the path matches `^/api/repos/[^/]+/(draft/[a-z]+|assist)$`, else `MAX_BODY`.
+- Produces: `MAX_BODY = 4 * 1024` (unchanged), `MAX_DRAFT_BODY = 512 * 1024`; `body_limit(path: str) -> int` — `MAX_DRAFT_BODY` when the path matches `^/api/repos/[^/]+/(draft/[a-z]+|assist)$`, else `MAX_BODY`. (Since Task 13 fix round 0: `/assist` takes `MAX_ASSIST_BODY = 640 * 1024`; the app passes the guard `body_limit`, and both constants live in `server/app.py`.)
 
 - [ ] **Step 1: Failing tests** — `test_draft_body_allows_512k`: 500 KB POST to `/api/repos/x/draft/diff` passes the guard (app returns its own status, not 413); `test_draft_body_caps_at_512k`: 513 KB → 413 `too_large`; `test_other_post_keeps_4k`: 5 KB POST to `/api/repos/x/refresh` → 413; `test_lookalike_path_keeps_4k`: `/api/repos/x/draft/diff/extra` → 413 at 5 KB.
 - [ ] **Step 2: Run** `uv run pytest tests/unit/test_guard.py -k body` → FAIL.

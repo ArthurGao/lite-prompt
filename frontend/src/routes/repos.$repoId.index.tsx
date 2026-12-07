@@ -12,6 +12,7 @@ import { type Side, VersionsPane } from '@/components/VersionsPane'
 import { FirstVisitHint } from '@/components/FirstVisitHint'
 import { LoadError, Loading, MarkChip, WorktreeBadge } from '@/components/ui'
 import { revealQuote } from '@/lib/assist'
+import { baseOf, useRewriteToDraft } from '@/lib/draftBase'
 import { pickSide } from '@/lib/drafts'
 import { versionLabel, versionSha } from '@/lib/format'
 import { useFirstVisitHint } from '@/lib/hint'
@@ -195,7 +196,8 @@ function CodePlace({ prompt, path, line }: { prompt: PromptSummary; path: string
 
 /**
  * One version: its text, tokens and variables, and the assistant's "Suggest improvements" beside it
- * (design §20.7); an answer's quote is looked for in the text's lines.
+ * (design §20.7); an answer's quote is looked for in the text's lines, and its rewrite can become
+ * this prompt's draft on this version (§21.6).
  */
 function VersionContent({
   repoId,
@@ -221,6 +223,7 @@ function VersionContent({
   const title = code ? fullSymbol(code) : id
   const context = content.data?.code_context ?? null
   const text = useRef<HTMLDivElement>(null)
+  const toDraft = useRewriteToDraft(repoId, at)
   const showQuote = (quote: string): boolean => {
     return revealQuote(content.data ? textLines(content.data.text) : [], quote, (i) =>
       text.current?.querySelectorAll('li')[i],
@@ -233,7 +236,7 @@ function VersionContent({
           <h1 className="mono m-0 text-[15px] font-semibold break-all">{title}</h1>
           {version?.kind === 'worktree' && <WorktreeBadge />}
           {version?.kind === 'deleted' && <WorktreeBadge>deleted in working copy</WorktreeBadge>}
-          {version !== undefined && content.isSuccess && (
+          {readable && content.isSuccess && (
             <Link
               to="/repos/$repoId/draft"
               params={{ repoId }}
@@ -296,11 +299,11 @@ function VersionContent({
       </div>
       {readable && (
         <AssistPanel
-          task="improve"
           repoId={repoId}
           at={at}
-          target={{ path: id, rev: version.rev }}
+          improve={{ path: id, rev: version.rev }}
           onQuote={showQuote}
+          onUseAsDraft={toDraft(id, baseOf(id, version))}
         />
       )}
     </div>

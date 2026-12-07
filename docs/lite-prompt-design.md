@@ -422,9 +422,11 @@ fetching more than it should.
 1. **Loopback only**: the server refuses to bind to a non-loopback address. A Host / Origin guard (adapted from
    lite-eval `server/guard.py`, itself from llm-gateway) rejects non-loopback `Host` and non-loopback `Origin` (DNS
    rebinding, cross-site reads). No CORS headers.
-2. **Writes need the page's token**: the two `POST`s (open, refresh) start subprocesses and network traffic, so they
-   require the viewer's own `Origin` and the per-process token the page was served with (`X-Lite-Prompt-Token`, as
-   lite-eval's `X-Lite-Eval-Token`), and a body of at most 4 KB.
+2. **Writes need the page's token**: every `POST` (open and refresh start subprocesses and network traffic; since P9
+   also the draft routes and the assistant) requires the viewer's own `Origin` and the per-process token the page was
+   served with (`X-Lite-Prompt-Token`, as lite-eval's `X-Lite-Eval-Token`) — or, in the split deployment, the CORS
+   origin (§17.6) — and a body of at most 4 KB, except `/draft/*` (512 KB, §21.3) and `/assist` (640 KB, §20.9),
+   each on its own route's path only.
 3. **Sources are parsed, never passed through**: a GitHub source must match the regex in §6 and lite-prompt builds
    the URL; `GIT_ALLOW_PROTOCOL=https` blocks `ext::`, `file://` and other transports even if a URL slipped through.
    The test suite's local bare repos are reached through `LITE_PROMPT_GITHUB_BASE` (a settings value read from the
@@ -737,8 +739,9 @@ base-wording function, reactive draft list, text digests in query keys with abor
 hook, the rate limit as a route dependency; skipped with reasons: newline normalisation on the server, a side-union
 model for compare, dropping the server's Content-Disposition, publishing rules in `/api/info`); Codex on the slice:
 no findings. Checks: backend 796 passed, ruff, mypy, OpenAPI check; frontend typecheck, lint, 308 unit tests, build,
-9 e2e (incl. Edit → Compare → Download patch and the real-browser dialog). Open for the final review: text over the
-cap is dropped on leave (no leave guard), Edit shown on a deleted working-copy row.
+9 e2e (incl. Edit → Compare → Download patch and the real-browser dialog). Open for the final review, closed there:
+Edit shown on a deleted working-copy row — fixed (M2); text over the cap dropped on leave — accepted (the stored
+draft is intact and the editor says "Not saved" until the text fits).
 
 #### P9b — 2026-12-07, the prompt assistant on versions (§20)
 
@@ -758,6 +761,38 @@ a second JSON store merged with the review's, generalising RateLimiter / DailyBu
 fixed, two rejected (limits in process memory: `serve` is one process, recorded in §20.9; answers shared across repos
 with identical inputs: content-addressed by design). Checks: backend 953 passed, ruff, mypy, OpenAPI check; frontend
 typecheck, lint, 327 unit tests, build, 10 e2e (Review this change → follow-up).
+
+#### P9c — 2026-12-08, the assistant on drafts, and the P9 final review
+
+Built in two tasks, each reviewed before the next. Backend: a side of `/assist` may be a draft `{path, text}` (at most
+one; the known side still goes through the allow-list), a draft's answer is never stored (its `answer_id` hashes the
+whole data block), a draft's follow-up resends the draft and its `first_answer` — inside the data block, as untrusted
+data — bounded by size (34 148 characters, derived from the answer's own bounds), depth and control characters;
+`/assist` takes 640 KB bodies so the character caps speak first for text without control characters. Frontend: the panel beside the draft editor
+(Suggest improvements, and Review this change from the base) and beside a draft side on the compare page; **Use as
+draft** on a rewrite (the right side's draft, the in-app dialog when the draft has edits; on the editor, in place).
+Review findings fixed red → green: a deeply nested `first_answer` crashing the size walk before the code check (now
+an iterative walk with a depth bound); the code context of a version pair taken from the wrong side.
+
+Final whole-branch review (P9a–P9c): one Critical — `compose.yaml` never passed `LITE_PROMPT_ASSIST_CODES` to the
+app, so `[assist]` on the VM would have stopped the demo (fixed, with a test that every variable the example config
+names reaches the app); Important: the deploy README's `[assist]` steps, this stage record and the Caddy comment
+(written), the Use as draft notices untested (tested). Minor, fixed red → green: a model answer with a control
+character the server would then refuse as a `first_answer` (now spaces, §20.5); Edit on a deleted working-copy row;
+a prompt file with `#` in its path analysed as a prompt in code (§21.3); the editor offering Suggest improvements
+before its base text was read (§21.6); an unreachable "too large" notice removed. Design corrections D1–D11
+(§13.2, §17.4–§17.5, §20.3–§20.9, §21.3, §21.6). Deferred with reasons in the review: the data block built before
+the per-address limit and budgets (code holders only; the diff has its work budget), prompt paths with `"`, `\` or
+more than 255 characters cannot be drafted (§21.3), and 17 minor items (no in-flight dedupe of identical misses,
+answers reachable by id after a repo leaves the config, a kept code meeting the wrong-codes lockout, quotes in
+collapsed regions, panel a11y polish and file size, improve on a code-prompt draft without code, two-tab races of
+one draft). Simplify on P9c, applied where behaviour-neutral: one walk measures a first answer's size and control
+characters, one `helper.ask` in the route, `baseOf` for a draft's base, the compare page's Use as draft target
+named, `rewriteToDraft` resolving its target once. Codex on P9c: DEL and the C1 controls passed the `first_answer`
+check and the model-output cleanup — both now refuse / replace them (fixed red → green); a draft dense in control
+characters can meet the body cap (413) before `draft_too_large` — documented in §21.3 / §21.6, not changed. Checks
+after the fix wave: backend 989 passed, ruff, mypy, OpenAPI check; frontend typecheck, lint, 353 unit tests, build,
+11 e2e.
 
 ## 16. Calls made by the designer (owner may override)
 
@@ -837,11 +872,13 @@ fixed set of repos.
 - `compose.yaml`: `lite-prompt` (no `ports:`; `expose` only; `/data` volume; `env_file: .env`; config mounted
   read-only) and `caddy` (ports 80 / 443, `Caddyfile`, its own data volume).
 - `Caddyfile`, `.env.example` (`LITE_PROMPT_PROXY_SECRET=`, `LITE_PROMPT_GITHUB_TOKEN=`, `BASIC_AUTH_USER=`,
-  `BASIC_AUTH_HASH=`, `DOMAIN=`), `lite-prompt.toml.example`.
+  `BASIC_AUTH_HASH=`, `DOMAIN=`; since P9 `LITE_PROMPT_ASSIST_CODES=`), `lite-prompt.toml.example`.
 - `README.md`: build on the VM (`docker compose build` — arm64 native), create the token and the password hash
   (`caddy hash-password`), open 80 / 443 in the VM's security list, start, verify (401 without the password, 200 with
   it), update (`git pull && docker compose up -d --build`), roll back, and switch off. Oracle specifics follow
-  `KB/global/accounts/oracle-vm/README.md` (Always Free limits, SSH only from the owner's IP).
+  `KB/global/accounts/oracle-vm/README.md` (Always Free limits, SSH only from the owner's IP). Since P9 also the
+  `[assist]` steps: create the access codes, put them in `.env`, uncomment `[assist]`, restart, check `/api/info`,
+  hand a code out, revoke one.
 
 ### 17.5 As built in P5 (2026-12-07)
 
@@ -851,7 +888,11 @@ fixed set of repos.
 - No git call inherits `LITE_PROMPT_GITHUB_TOKEN` or `LITE_PROMPT_PROXY_SECRET`: the token reaches only the
   credential helper of a cache clone's own calls, so a local repo's filter programs cannot read it.
 - `compose.yaml` gives each service only its own variables (`environment:`), not a shared `env_file`, so Caddy never
-  sees the GitHub token. `compose.rehearsal.yaml` publishes Caddy on 127.0.0.1:8783 / 8784 for a local rehearsal.
+  sees the GitHub token. The app's are `LITE_PROMPT_PROXY_SECRET`, `LITE_PROMPT_GITHUB_TOKEN` and, since P9,
+  `LITE_PROMPT_ASSIST_CODES` (empty without `[assist]`); the gateway overlay adds `LITE_PROMPT_GATEWAY_TOKEN`. The
+  P9 final review found the codes missing (a config with `[assist]` would have refused to start in the container,
+  and Caddy, waiting on a healthy app, with it); a test now checks that every variable the example config's
+  `[review]` / `[assist]` read reaches the app's environment. `compose.rehearsal.yaml` publishes Caddy on 127.0.0.1:8783 / 8784 for a local rehearsal.
 - The image purges perl (git's porcelain only) to stay under 300 MB (245 MB measured on arm64) and carries the
   tiktoken encoding (§11).
 - Verified on the dev machine (Docker, arm64): 401 without the password, 200 with it, refresh needs the page's token
@@ -1184,9 +1225,11 @@ type = "gateway"
 api_key_env = "LITE_PROMPT_GATEWAY_TOKEN"
 ```
 
-- Codes: each `name` is `[a-z0-9-]{1,32}`, each code at least 20 characters; a served config with `[assist]` and no
-  valid code refuses to start (the message names the variable, never a value). Names appear in logs and budgets;
-  codes appear nowhere but the environment.
+- Codes: each `name` is `[a-z0-9-]{1,32}`, each code at least 20 characters with no comma, colon or whitespace
+  (names and codes are trimmed); a served config with `[assist]` and no valid code refuses to start (the message
+  names the variable, never a value). Names appear in logs and budgets; codes appear nowhere but the environment.
+- Wrong codes: past `bad_codes_per_ip_per_hour` an address is refused for the rest of the hour **even with a right
+  code** (owner ruling, P9b): no request from it can learn whether a code is right.
 - Secrets never reach git (a local repo's clean filter runs on reads): no git call inherits a `LITE_PROMPT_*`
   variable, so `codes_env` must be one (`LITE_PROMPT_[A-Z0-9_]+`, else the config is refused naming the field,
   never what was written there); nor the model keys of `[review]` / `[assist]` under whatever names they have
@@ -1227,7 +1270,10 @@ Messages, built in a pure module (`assist.py`, no I/O, tested with hand-written 
 - One JSON data block: `review_change` — left and right text, the diff as unified text, the commit subjects of the
   prompt's versions after left up to right (none when the two sides are different prompts or right is
   `WORKTREE`), template variables added / removed (§10), token delta; `improve` — the text, its variables, its
-  token estimate. A prompt in code adds the 20 lines of code around it (`review.context_of`).
+  token estimate. A prompt in code adds the 20 lines of code around it (`review.context_of`): for `review_change`
+  the right side's (a prompt in code on the left with a file on the right sends none) — with a draft on the right,
+  the left version's, the version the draft edits; for `improve` the target's, and none on a draft (its label is
+  never opened).
 - Caps: each text 12 000 characters, the diff 12 000, the code context 2 000, subjects 20 × 200; cut parts are
   named in `truncated` and in the data block, so the model knows too.
 - A follow-up resends the same data block, the first answer and the question (no longer history: one follow-up).
@@ -1243,18 +1289,26 @@ suggestions: [str]   ≤ 5
 rewrite:     full suggested text | null   (≤ 12 000 chars)
 ```
 
-A follow-up uses `text()`, capped at 4 000 characters shown.
+A string past its bound is cut to it, never refused; a control character (C0 but a tab, a newline or a carriage
+return; DEL; C1 — Codex P9c) in a string becomes a space as the answer is built, so every answer the server gives is one a draft's
+follow-up may send back (§21.6; final review M1). A follow-up uses `text()`, capped at 4 000 characters shown.
 
 ### 20.6 Cache and budgets
 
 - A button's answer on versions only (never on a draft, §21.6) is stored under
-  `<cache>/assist/answers/<answer_id>.json`; `answer_id` = sha256 of (task, the
-  blobs of both sides or the one side, the subjects, the code context, the assistant's prompt version, the model id).
+  `<cache>/assist/answers/<answer_id>.json`; `answer_id` = sha256 of (task, each side's identity — a prompt file
+  version's blob; a working copy's or a prompt in code's text hash, since a prompt in code's blob is its whole
+  file's —, the subjects as JSON, the code context, the assistant's prompt version, the model id). The same text
+  under two file types (`.j2` and `.txt`) therefore shares an answer (accepted in the final review: the inputs
+  differ only in the variables' reading).
   The same button on the same versions returns the stored answer (`cached: true`) with no model call and no budget
   spent — in a demo, everyone sees the same answer. The record also holds the request's data block, so a follow-up
   rebuilds nothing from git. Follow-ups are not cached.
 - Order of checks on a request: `[assist]` present → code valid → allow-list (at / path / rev) → cache hit (return)
-  → IP limit → code's daily budget → global daily budget → busy → model call. A failed call refunds its budgets
+  → IP limit → code's daily budget → global daily budget → busy → model call. Before all of these the request body
+  is checked as it is read (its shape, a draft's cap and label, the follow-up's shape, `first_answer`'s bounds): a
+  malformed body is 400 even where there is no assistant, and a draft past the cap is 400 before a missing code's
+  403 — harmless, as nothing of the repository is read and no budget is touched. A failed call refunds its budgets
   only when nothing was billed (a transport failure, or a refusal before the call); a model that answered but whose
   answer was refused, cut or off-schema keeps every budget it took spent and still returns 502 (found in the P9b
   review: refunding those let a crafted prompt bypass the daily budgets).
@@ -1267,8 +1321,9 @@ A follow-up uses `text()`, capped at 4 000 characters shown.
   panel with **Suggest improvements**. Both collapsed to a narrow tab until opened, so the diff keeps its width.
 - First use in served mode: a code field ("Assistant code"), checked with `/api/assist/check`; the page keeps the code
   in `localStorage` (a demo convenience; "Forget code" clears it) and shows "<name> · N left today".
-- The answer: verdict chip, summary, issues (severity, the quote in mono — clicking it scrolls the diff or text to the
-  first line containing it, if any), suggestions, and the rewrite in a mono block with Copy. Plain text only. Then
+- The answer: verdict chip, summary, issues (severity, the quote in mono — on the compare page and the content view
+  clicking it scrolls the diff or text to the first line containing it, if any; on the draft editor it is shown as
+  text), suggestions, and the rewrite in a mono block with Copy. Plain text only. Then
   "cached", "input shortened: …" and the model id in small print.
 - Under it, one input "Ask a follow-up…"; after its answer the input closes ("Press the button again to start
   over"). Loading shows a spinner and "Asking the model… up to a minute".
@@ -1278,7 +1333,7 @@ A follow-up uses `text()`, capped at 4 000 characters shown.
 
 | Stage | Scope | Acceptance |
 | --- | --- | --- |
-| **P9** | `[assist]` config, `assist.py` (messages, caps), the routes, codes, budgets, answer cache, `/api/info`; the panel on the compare page and the content view; demo config and `.env` names in `deploy/` (deploying is an owner-approved step) | `FakeModel` only: a served request without / with a wrong code → 403 and no model call; wrong codes → 429 after the limit; per-code, global and per-IP limits → 429 then allowed after reset (clock injected); a cache hit spends nothing; a failed call refunds; a bad `at` / path / rev → 404 before the code's budget is touched; messages: the data block carries subjects, diff and variables, caps cut and report `truncated`, prompt text with "ignore previous instructions" stays inside the data block; no code in any log line (caplog) or response; served config with `[assist]` and no codes refuses to start; local mode needs no code; frontend: code entry, answer rendering as text (an answer containing `<img>` renders as text), one follow-up then closed, quota error shown; e2e on the fixture backend with a fake model: Review this change → verdict and an issue → follow-up → input closed |
+| **P9** | `[assist]` config, `assist.py` (messages, caps), the routes, codes, budgets, answer cache, `/api/info`; the panel on the compare page and the content view; demo config and `.env` names in `deploy/` (deploying is an owner-approved step) | `FakeModel` only: a served request without / with a wrong code → 403 and no model call; wrong codes → 429 after the limit; per-code, global and per-IP limits → 429 then allowed after reset (clock injected); a cache hit spends nothing; a failed call refunds only when nothing was billed; a bad `at` / path / rev → 404 before the code's budget is touched; messages: the data block carries subjects, diff and variables, caps cut and report `truncated`, prompt text with "ignore previous instructions" stays inside the data block; no code in any log line (caplog) or response; served config with `[assist]` and no codes refuses to start; local mode needs no code; frontend: code entry, answer rendering as text (an answer containing `<img>` renders as text), one follow-up then closed, quota error shown; e2e on the fixture backend with a fake model: Review this change → verdict and an issue → follow-up → input closed |
 
 ### 20.9 Calls made by the designer (owner may override)
 
@@ -1286,9 +1341,11 @@ A follow-up uses `text()`, capped at 4 000 characters shown.
   process's memory (daily budgets are files under a lock); `liteprompt serve` runs one process, and a deployment must
   not run several over one cache directory (Codex, P9b: accepted as a constraint, not built).
 
-- **Body size**: the guard's 4 KB cap on a POST body (§13.2) becomes 512 KB for `/assist` and `/draft/*` only (a draft
-  side, §21.3); every other POST keeps 4 KB.
-- **Working copy**: a `WORKTREE` side has no blob, so `answer_id` hashes that side's text instead.
+- **Body size**: the guard's 4 KB cap on a POST body (§13.2) becomes 640 KB for `/assist` (a draft side and a draft
+  follow-up's first answer, §21.6) and 512 KB for `/draft/*` (a draft side, §21.3), each route's own path only; every
+  other POST keeps 4 KB. The app names each path's limit; the guard knows no route.
+- **Working copy, prompts in code**: a `WORKTREE` side has no blob, and a prompt in code's blob is its whole file's,
+  so `answer_id` hashes that side's text instead (§20.6).
 - **Follow-ups are checked by `answer_id` alone**: the stored record holds the data block that passed the allow-list
   when it was made, so a follow-up after a restart or a refresh (its `at` gone) still works; the order of checks for
   a follow-up is code → `answer_id` known → IP / code / day budgets → busy → model call.
@@ -1358,15 +1415,26 @@ Anti-goals:
 A side in a draft request is either a known version `{path, rev}` (allow-listed exactly as `/diff`, §13) or a draft
 `{text, path}` (`path` is a label: relative, no `..`, no leading `/`, ≤ 255 characters, never opened).
 
+- A draft's template variables are read as its label names it: placeholders when the label is the id of a prompt in
+  code at the snapshot (an edit of one is labelled `path#symbol`), else the file rules — a prompt file whose path
+  holds a `#` stays a template (final review M4). An edit draft of a prompt in code that is gone from the snapshot
+  is then read by the file rules.
+- A label refuses `"`, `\` and more than 255 characters, so a prompt file whose path has one of these (legal in git)
+  cannot be drafted: every draft request on it is 400 (final review M5, deferred; rare).
+
 - `POST /api/repos/{repo_id}/draft/diff` `{at, left, right, context}` → `Diff` (the same model as `GET /diff`).
 - `POST /api/repos/{repo_id}/draft/analyze` `{at, path, text}` → `{tokens, variables}` for the editor's live footer.
 - `POST /api/repos/{repo_id}/draft/patch` `{at, base: {path, rev} | null, path, text}` → `text/x-diff` with
-  `Content-Disposition: attachment`; refused (400 `not_a_file`) for a prompt in code.
+  `Content-Disposition: attachment`; refused (400 `not_a_file`) for a prompt in code, and for `base: null` with a
+  label that reads as a prompt in code's id (`path#symbol`): a new prompt is a file (the page refuses a `#` in a new
+  prompt's path).
 - `POST /api/repos/{repo_id}/assist` (§20.4): a side may be a draft; the `improve` task takes `{text, path}` in place
-  of `{path, rev}`. `answer_id` hashes a draft's text (as for `WORKTREE`).
-- Limits: a request body of up to **512 KB** on `/draft/*` and `/assist` (the guard's 4 KB stays for every other POST,
-  §13.2); 400 `draft_too_large` past 100 000 characters; served mode, 60 draft requests per IP per minute (429
-  `rate_limited`). No draft request touches git beyond what its known side needs; none calls a model except
+  of `{path, rev}`. A draft answer's `answer_id` is the hash of its whole data block (the draft text included), and
+  the answer is never stored (§21.6).
+- Limits: a request body of up to **512 KB** on `/draft/*` and **640 KB** on `/assist` (the guard's 4 KB stays for every
+  other POST, §13.2); 400 `draft_too_large` past 100 000 characters; served mode, 60 draft requests per IP per minute (429
+  `rate_limited`); text dense in control characters may meet the body cap first, 413 (§21.6). No draft request
+  touches git beyond what its known side needs; none calls a model except
   `/assist`.
 - The usual POST rules apply (page token or the CORS origin, §17.6).
 
@@ -1395,17 +1463,34 @@ P9 covers §20 and §21, built as three vertical slices, each with its tests and
 ### 21.6 Calls made by the designer (owner may override)
 
 - **Assistant answers on a draft are not stored** (keeps §21.1's "draft text never on the server's disk"; the answer
-  quotes and rewrites the draft, so storing only the answer would store the draft too). §20.6's cache covers
-  answers whose sides are all versions. A follow-up on a draft answer resends the draft (`{text, path}`) and the
-  first answer (`first_answer`, the structured result, ≤ 20 000 characters as JSON); the known side, if any, goes
-  through the allow-list again. Its order of checks: code → allow-list → IP / code / day budgets → busy → model call.
+  quotes and rewrites the draft, so storing only the answer would store the draft too). §20.6's cache covers answers
+  whose sides are all versions. A follow-up on a draft answer resends the draft (`{text, path}`) and the first answer
+  (`first_answer`, the structured result, at most 34 148 characters of text as sent: its keys and strings counted
+  before its fields are cut, JSON escaping not counted; derived from §20.5's bounds, so every answer the server gave
+  fits, 33 378 at most; nested no deeper than an answer's 3 levels, with no control character (C0, DEL, C1) but tabs
+  and line endings, else 400 `bad_request` — the server's own answers never carry one, §20.5); the known side, if any, goes through the allow-list again. The page sent the first
+  answer back, so the model sees it inside the data block (`first_answer`, untrusted data like the rest), never as its
+  own assistant turn (a stored answer's follow-up keeps the assistant turn: that answer is the model's own, read from
+  the server's store). Its order of checks: code → allow-list → IP / code / day budgets → busy → model call.
 - **At most one side of a compare is a draft**; the other is a known version. A request with two draft sides is 400
-  `bad_request`. 100 000 characters of 4-byte text plus the other side's path and the first answer stay under the
-  512 KB body cap, so the character cap always speaks first (400 `draft_too_large`, never 413).
+  `bad_request`. For text without control characters the character caps speak first (400 `draft_too_large`, not
+  413): on `/draft/*`, 100 000 characters of 4-byte text (400 000 bytes) and the other side stay under 512 KB; on
+  `/assist`, the largest legal draft follow-up (that draft, a 4-byte label and question, a maximal first answer in
+  4-byte characters, whose control characters but tabs and line endings are refused: 538 725 bytes measured) stays
+  under 640 KB (655 360). A draft dense in control characters (JSON escapes each as `\u0001`, six bytes; e.g.
+  100 000 × U+0001) may pass the body cap first and get 413 `too_large` before its characters are counted
+  (Codex P9c: documented, not changed).
 - **Use as draft** puts the rewrite into the draft of the prompt it was written for: for `improve`, the prompt shown
   (or the draft itself); for `review_change`, the **right** side (the system prompt says the rewrite is an improved
   right side). Right a version → that prompt's draft, base = that version; right a draft → that draft. An existing
   draft with edits is replaced only after the in-app dialog.
+- **On the draft editor**, Use as draft fills the editor in place (the same edited check and in-app dialog; the
+  editor's autosave stores it), never writing storage under an open editor (that would race its autosave). An
+  answer on a draft stays shown while the draft is edited (its subject is the draft's label, not its text), and its
+  follow-up resends the draft text as it was when asked, with the first answer. An edit draft's buttons appear once
+  its base text is read, together, so the text goes in the base's newline style and a first answer is never
+  dropped by Review this change appearing later; a base that cannot be read leaves Suggest improvements on the text
+  as typed (final review, Task 14 m3).
 - **New-prompt drafts** get the editor, Suggest improvements, Copy / Download and a new-file patch; they are not a
   compare side (the compare page picks sides among known prompts). Review this change works on edit drafts only.
 - **A draft may start from the working copy** (local mode): its base is `{path, rev: "WORKTREE", number: null}`,

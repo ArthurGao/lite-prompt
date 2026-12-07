@@ -170,6 +170,51 @@ export function withBaseNewlines(text: string, baseText: string | null): string 
   return text.replace(/\r?\n/g, '\r\n')
 }
 
+/**
+ * Whether a draft differs from where it started: an edit's text from its base's text (in the
+ * base's newline style), a new prompt's from empty. A base whose text cannot be read counts as
+ * edited, so the visitor is asked before the draft is replaced.
+ */
+export function draftEdited(text: string, base: DraftBase | null, baseText: string | null): boolean {
+  if (base === null) return text !== ''
+  return baseText === null || withBaseNewlines(text, baseText) !== baseText
+}
+
+/** Where Use as draft puts a rewrite: a prompt's draft on `base`, or the draft stored under `key`. */
+export type DraftTarget = { promptId: string; base: DraftBase } | { key: string }
+
+/** How Use as draft went: done, declined in the dialog, the keyed draft gone, or not saved. */
+export type UseAsDraftResult = 'saved' | 'cancelled' | 'missing' | Exclude<SaveResult, 'saved'>
+
+/**
+ * Use as draft (design §21.1, §21.6): puts `rewrite`, as the model wrote it, into the target's
+ * draft. A prompt's target becomes its draft on `base`; a keyed draft keeps its base and creation
+ * time. An existing draft with edits (`draftEdited`, its base's text read through `readBase`) is
+ * replaced only once `confirm()` resolves true; one without edits, or none, at once.
+ *
+ * Not a React hook, so not called `useAsDraft`: the hooks lint rule would refuse its calls from
+ * event handlers.
+ */
+export async function rewriteToDraft(
+  repo: RepoIdentity,
+  target: DraftTarget,
+  rewrite: string,
+  confirm: () => Promise<boolean>,
+  readBase: (base: DraftBase) => Promise<string | null>,
+): Promise<UseAsDraftResult> {
+  const keyed = 'key' in target
+  const key = keyed ? target.key : draftKey(repo, target.promptId)
+  const existing = loadDraft(key)
+  if (keyed && existing === null) return 'missing' // discarded in another tab meanwhile
+  // a keyed draft keeps its base and creation time; a prompt's becomes a draft on the target's base
+  const { base, created } = keyed ? existing! : { base: target.base, created: new Date().toISOString() }
+  if (existing !== null) {
+    const baseText = existing.base === null ? null : await readBase(existing.base)
+    if (draftEdited(existing.text, existing.base, baseText) && !(await confirm())) return 'cancelled'
+  }
+  return saveDraft(key, { text: rewrite, base, created, updated: new Date().toISOString() })
+}
+
 // Every change to the drafts reaches the hooks below: this tab's own saves and discards through
 // `notify`, other tabs' through the `storage` event. `generation` counts them, so `useDrafts`
 // lists storage again only after one.

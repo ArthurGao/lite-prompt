@@ -590,7 +590,12 @@ def test_a_draft_follow_up_resends_the_first_answer(tmp_path: Path) -> None:
     assert got.text == "Follow-up answer."
     assert got.truncated == ["text"]
     assert got.result is None
-    assert [m.role for m in s.model.calls[0].messages] == ["system", "user", "assistant", "user"]
+    # the first answer came from the page: data inside the block, not the assistant's turn
+    shown = s.model.calls[0].messages
+    assert [m.role for m in shown] == ["system", "user", "user"]
+    assert json.loads(shown[1].content.split("\n", 1)[1])["first_answer"] == result.model_dump(
+        mode="json"
+    )
     assert not (s.directory / "answers").exists()
 
 

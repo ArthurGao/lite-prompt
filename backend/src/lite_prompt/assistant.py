@@ -302,8 +302,12 @@ class Assistant:
         block: dict[str, Any],
         first: AssistResult,
         question: str,
+        *,
+        first_as_data: bool = False,
     ) -> AssistAnswer:
-        shown = assist.messages(task, block, follow_up=(first, question))
+        shown = assist.messages(
+            task, block, follow_up=(first, question), first_as_data=first_as_data
+        )
         reply = self._call(who, lambda: self._model.text(ROLE, shown))
         log.info("assistant: a follow-up (%s) answered for %s", task, who.name)
         return AssistAnswer(
@@ -330,10 +334,13 @@ class Assistant:
         stored and reused; None for a draft: never read nor written. `block` builds the data
         block (`assist.data_block`), called only when no stored answer serves. `follow_up`:
         (the first answer, the question) for a follow-up whose first answer the request
-        carries (a draft's); never stored."""
+        carries (a draft's): the model is shown it as data, never as its own turn; never
+        stored."""
         if answer_key is not None and not _ANSWER_ID.fullmatch(answer_key):
             raise ValueError("answer_key must be a sha256 hex digest (assist.answer_id)")
-        if answer_key is not None and follow_up is None:
+        if answer_key is not None and follow_up is not None:
+            raise ValueError("a follow-up the request carries is a draft's: it has no answer_key")
+        if answer_key is not None:
             stored = self.answer(answer_key)
             if stored is not None and stored.task == task:
                 log.info("assistant: a stored answer (%s) returned for %s", task, who.name)
@@ -343,7 +350,8 @@ class Assistant:
             task, [json.dumps(data, ensure_ascii=False, sort_keys=True)], self.model_id
         )
         if follow_up is not None:
-            return self._follow_up(who, own_id, task, data, *follow_up)
+            first, question = follow_up
+            return self._follow_up(who, own_id, task, data, first, question, first_as_data=True)
         shown = assist.messages(task, data)
         reply = self._call(who, lambda: self._model.structured(ROLE, shown, AssistResult))
         result = reply.value

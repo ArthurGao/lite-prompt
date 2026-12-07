@@ -417,3 +417,38 @@ def test_assist_daily_budgets_may_be_zero(tmp_path: Path) -> None:
     assist = load_config(write(tmp_path, text)).assist
     assert assist is not None
     assert (assist.calls_per_code_per_day, assist.calls_per_day) == (0, 0)
+
+
+def compose_environment(name: str) -> set[str]:
+    """The variable names a deploy compose file gives its services (`environment:` maps)."""
+    deploy = Path(__file__).resolve().parents[3] / "deploy"
+    names: set[str] = set()
+    inside: int | None = None  # the indent of the `environment:` key being read
+    for line in (deploy / name).read_text().split("\n"):
+        indent = len(line) - len(line.lstrip())
+        if line.strip() == "environment:":
+            inside = indent
+        elif inside is not None and line.strip() and not line.lstrip().startswith("#"):
+            if indent <= inside:
+                inside = None
+            elif m := re.match(r"\s+([A-Z][A-Z0-9_]*):", line):
+                names.add(m.group(1))
+    return names
+
+
+def test_every_variable_the_example_names_reaches_the_app(tmp_path: Path) -> None:
+    """Final review C1: the app's container gets only the variables compose lists, so every
+    secret the example's `[review]` / `[assist]` read (the codes, the gateway's token) is in
+    compose.yaml or the gateway overlay; else a served start with `[assist]` is refused."""
+    example = Path(__file__).resolve().parents[3] / "deploy" / "lite-prompt.toml.example"
+    lines = example.read_text().split("\n")
+    start = lines.index("# [assist]")
+    block = [line.removeprefix("# ") for line in lines[start:] if line.startswith("# ")]
+    assist = [line.split("  #")[0] for line in block]
+    gateway, _ = example_review_blocks()
+    config = load_config(write(tmp_path, "\n".join([gateway, *assist])))
+    assert config.assist is not None and config.review is not None
+    needed = secret_env_names(config) | {config.assist.codes_env}
+    assert needed == {"LITE_PROMPT_GATEWAY_TOKEN", "LITE_PROMPT_ASSIST_CODES"}
+    given = compose_environment("compose.yaml") | compose_environment("compose.gateway.yaml")
+    assert needed - given == set()

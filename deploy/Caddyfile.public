@@ -1,8 +1,9 @@
-# lite-prompt as a public demo (owner decision 2026-12-07: shown to interviewers, nothing on it
-# costs anything): the same entry as Caddyfile without the password. TLS for {$DOMAIN}; the proxy
-# secret is still added to every request, so the app (never published) answers only what comes
-# through here; the app answers CORS for the page's origin itself (design §17.6). Selected with
-# CADDYFILE=./Caddyfile.public in .env.
+# lite-prompt as a public demo (owner decision 2026-12-07: shown to interviewers): the same entry
+# as Caddyfile without the password. Browsing costs nothing; the model assistant ([assist], design
+# §20) spends model calls only for holders of an access code, within its daily budgets. TLS for
+# {$DOMAIN}; the proxy secret is still added to every request, so the app (never published) answers
+# only what comes through here; the app answers CORS for the page's origin itself (design §17.6).
+# Selected with CADDYFILE=./Caddyfile.public in .env.
 
 {$DOMAIN} {
 	encode zstd gzip

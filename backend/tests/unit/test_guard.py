@@ -7,7 +7,7 @@ from starlette.responses import PlainTextResponse
 from starlette.routing import Route
 from starlette.testclient import TestClient
 
-from lite_prompt.server.guard import Guard, Served, is_loopback
+from lite_prompt.server.guard import MAX_BODY, Guard, Served, is_loopback
 
 ORIGIN = "http://127.0.0.1:8780"
 TOKEN = "t0ken"
@@ -101,10 +101,16 @@ def repo_client() -> TestClient:
             Route("/api/repos/{rid}/refresh", echo, methods=["POST"]),
         ]
     )
-    # the guard has no route knowledge: the app names its large-body paths (its own predicate,
-    # lookalikes included, is tested in tests/integration/test_drafts_api.py)
-    large = {"/api/repos/x/draft/diff", "/api/repos/x/draft/patch", "/api/repos/x/assist"}
-    guard = Guard(app, origins={ORIGIN}, token=TOKEN, large_body=large.__contains__)
+    # the guard has no route knowledge: the app names each path's limit (its own, lookalikes
+    # included, is tested in tests/integration/test_drafts_api.py and test_assist_api.py)
+    limits = {
+        "/api/repos/x/draft/diff": 512 * 1024,
+        "/api/repos/x/draft/patch": 512 * 1024,
+        "/api/repos/x/assist": 640 * 1024,
+    }
+    guard = Guard(
+        app, origins={ORIGIN}, token=TOKEN, body_limit=lambda path: limits.get(path, MAX_BODY)
+    )
     return TestClient(guard, base_url="http://127.0.0.1:8780")
 
 
@@ -113,9 +119,27 @@ def test_draft_body_allows_512k(repo_client: TestClient) -> None:
     assert r.status_code == 200 and r.text == f"ok {500 * 1024}"
 
 
-def test_assist_body_allows_512k(repo_client: TestClient) -> None:
+def test_assist_body_allows_512k_and_more(repo_client: TestClient) -> None:
     r = repo_client.post("/api/repos/x/assist", headers=WRITE, content=b"a" * (512 * 1024))
     assert r.status_code == 200 and r.text == f"ok {512 * 1024}"
+
+
+def test_a_path_may_take_its_own_limit(repo_client: TestClient) -> None:
+    """The limit the app names for the path, to the byte, declared or streamed."""
+    at_cap = repo_client.post("/api/repos/x/assist", headers=WRITE, content=b"a" * (640 * 1024))
+    assert at_cap.status_code == 200 and at_cap.text == f"ok {640 * 1024}"
+    over = repo_client.post("/api/repos/x/assist", headers=WRITE, content=b"a" * (640 * 1024 + 1))
+    assert over.status_code == 413 and code(over) == "too_large"
+    assert "655360" in over.json()["error"]["message"]
+
+    def chunks() -> Iterator[bytes]:
+        for _ in range(641):
+            yield b"a" * 1024
+
+    streamed = repo_client.post(
+        "/api/repos/x/assist", headers={**WRITE, "content-length": "10"}, content=chunks()
+    )
+    assert streamed.status_code == 413 and code(streamed) == "too_large"
 
 
 def test_draft_body_caps_at_512k(repo_client: TestClient) -> None:

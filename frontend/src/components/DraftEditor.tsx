@@ -2,11 +2,20 @@ import { keepPreviousData, useMutation, useQuery } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { type DraftBaseState, describeBase, useDraftBase } from '@/lib/draftBase'
-import { DRAFT, type Draft, MAX_DRAFT_CHARS, discardDraft, saveDraft, withBaseNewlines } from '@/lib/drafts'
+import {
+  DRAFT,
+  type Draft,
+  MAX_DRAFT_CHARS,
+  discardDraft,
+  draftEdited,
+  saveDraft,
+  withBaseNewlines,
+} from '@/lib/drafts'
 import { useCopy } from '@/lib/copy'
 import { errorMessage } from '@/lib/errors'
 import { spacedCount } from '@/lib/format'
 import { draftAnalyzeQuery, draftDiffQuery, draftPatchMutation } from '@/lib/queries'
+import { AssistPanel } from './AssistPanel'
 import { ConfirmDialog } from './Dialog'
 import { TokenDeltaText, TokenEstimate } from './TokenEstimate'
 import { VariableChips, VariableDiffChips, parseErrorText } from './VariableChips'
@@ -117,6 +126,10 @@ export function BaseProblems({ base }: { base: DraftBaseState }) {
  * Copy, Download, Download patch and Discard. Text is saved 500 ms after the last keystroke, and
  * when the page goes away; a failed save keeps the text on screen and says why.
  *
+ * Beside it the assistant (§21.4, §21.6): Suggest improvements on the draft, and on an edit draft
+ * Review this change from its base; both send the text as typed now, in the base's newline style.
+ * Use as draft puts a rewrite straight into this editor (asking first when the draft has edits).
+ *
  * `label` is the prompt's id for an edit (a code prompt's `path#symbol` id makes the analysis
  * read placeholders) or the typed path for a new prompt. `create` saves `initial` on open.
  */
@@ -179,152 +192,171 @@ export function DraftEditor({
   const name = fileName(label, code)
   const lines = useMemo(() => lineCount(text), [text])
   const numbers = useMemo(() => Array.from({ length: lines }, (_, i) => i + 1).join('\n'), [lines])
+  const drafted = { path: label, text: typed }
+  const rewriteHere = async (rewrite: string, confirm: () => Promise<boolean>) => {
+    if (draftEdited(text, base, baseText) && !(await confirm())) return 'cancelled' as const
+    setText(rewrite) // saved as any edit is
+    return 'saved' as const
+  }
 
   return (
-    <div className="flex flex-col gap-2.5">
-      <Notice tone="warn">
-        <span>Draft — only in this browser, not in git</span>
-      </Notice>
-      {gone && <Notice tone="warn">{describeBase(base, versions)}</Notice>}
-      <BaseProblems base={baseState} />
-      <div className="flex flex-wrap items-center gap-2">
-        {base !== null && (
-          <Link
-            to="/repos/$repoId/compare"
-            params={{ repoId }}
-            search={{
-              at,
-              left_path: base.path,
-              left_rev: known?.rev ?? base.rev,
-              right_path: base.path,
-              right_rev: DRAFT,
-              view: 'split' as const,
-              full: 0 as const,
-            }}
-            className={BUTTON}
-          >
-            Compare with base
-          </Link>
-        )}
-        <button type="button" onClick={() => void copy(text)} className={BUTTON}>
-          Copy
-        </button>
-        <button
-          type="button"
-          onClick={() => downloadFile(name, code ? text : typed, 'text/plain')}
-          disabled={unread && !broken && !code}
-          className={BUTTON}
-        >
-          Download
-        </button>
-        {broken && !code && <span className="text-muted">Download gives the text as typed (LF newlines).</span>}
-        {code ? (
-          <span className="text-muted">No patch for a prompt in code: its draft exports the text only.</span>
-        ) : (
+    <div className="flex flex-col gap-3 lg:flex-row lg:items-start">
+      <div className="flex min-w-0 flex-1 flex-col gap-2.5">
+        <Notice tone="warn">
+          <span>Draft — only in this browser, not in git</span>
+        </Notice>
+        {gone && <Notice tone="warn">{describeBase(base, versions)}</Notice>}
+        <BaseProblems base={baseState} />
+        <div className="flex flex-wrap items-center gap-2">
+          {base !== null && (
+            <Link
+              to="/repos/$repoId/compare"
+              params={{ repoId }}
+              search={{
+                at,
+                left_path: base.path,
+                left_rev: known?.rev ?? base.rev,
+                right_path: base.path,
+                right_rev: DRAFT,
+                view: 'split' as const,
+                full: 0 as const,
+              }}
+              className={BUTTON}
+            >
+              Compare with base
+            </Link>
+          )}
+          <button type="button" onClick={() => void copy(text)} className={BUTTON}>
+            Copy
+          </button>
           <button
             type="button"
-            onClick={() =>
-              patch.mutate(
-                { at, base: known ?? null, path: label, text: typed },
-                { onSuccess: (diff) => downloadFile(`${name}.patch`, diff, 'text/x-diff') },
-              )
-            }
-            disabled={unread || unchanged || patch.isPending}
+            onClick={() => downloadFile(name, code ? text : typed, 'text/plain')}
+            disabled={unread && !broken && !code}
             className={BUTTON}
           >
-            Download patch
+            Download
           </button>
+          {broken && !code && <span className="text-muted">Download gives the text as typed (LF newlines).</span>}
+          {code ? (
+            <span className="text-muted">No patch for a prompt in code: its draft exports the text only.</span>
+          ) : (
+            <button
+              type="button"
+              onClick={() =>
+                patch.mutate(
+                  { at, base: known ?? null, path: label, text: typed },
+                  { onSuccess: (diff) => downloadFile(`${name}.patch`, diff, 'text/x-diff') },
+                )
+              }
+              disabled={unread || unchanged || patch.isPending}
+              className={BUTTON}
+            >
+              Download patch
+            </button>
+          )}
+          {!code && unchanged && <span className="text-muted">no changes against the base</span>}
+          {!code && gone && newest && (
+            <span className="text-muted">against the newest version (v{newest.number})</span>
+          )}
+          <span className="flex-1" />
+          <button type="button" onClick={() => setConfirming(true)} className={DESTRUCTIVE_BUTTON}>
+            Discard
+          </button>
+        </div>
+        {copied && (
+          <p role="status" className="m-0 text-ink-2">
+            {copied}
+          </p>
         )}
-        {!code && unchanged && <span className="text-muted">no changes against the base</span>}
-        {!code && gone && newest && (
-          <span className="text-muted">against the newest version (v{newest.number})</span>
-        )}
-        <span className="flex-1" />
-        <button type="button" onClick={() => setConfirming(true)} className={DESTRUCTIVE_BUTTON}>
-          Discard
-        </button>
-      </div>
-      {copied && (
-        <p role="status" className="m-0 text-ink-2">
-          {copied}
-        </p>
-      )}
-      {problem && <Notice tone="error">{problemText(problem)}</Notice>}
-      {patch.isError && <Notice tone="error">Cannot make the patch: {errorMessage(patch.error)}</Notice>}
-      <div className="flex max-h-[70vh] min-h-[20rem] overflow-hidden rounded border border-rule bg-raised">
-        {/* line numbers; the textarea does not wrap, so line n is row n */}
-        <pre
-          ref={gutter}
-          aria-hidden="true"
-          className="mono m-0 flex-none overflow-hidden border-r border-rule bg-surface px-2 py-2 text-right leading-[18px] text-muted select-none"
+        {problem && <Notice tone="error">{problemText(problem)}</Notice>}
+        {patch.isError && <Notice tone="error">Cannot make the patch: {errorMessage(patch.error)}</Notice>}
+        <div className="flex max-h-[70vh] min-h-[20rem] overflow-hidden rounded border border-rule bg-raised">
+          {/* line numbers; the textarea does not wrap, so line n is row n */}
+          <pre
+            ref={gutter}
+            aria-hidden="true"
+            className="mono m-0 flex-none overflow-hidden border-r border-rule bg-surface px-2 py-2 text-right leading-[18px] text-muted select-none"
+          >
+            {numbers}
+          </pre>
+          <textarea
+            aria-label="Draft text"
+            value={text}
+            onChange={(e) => setText(e.target.value)}
+            onScroll={(e) => {
+              if (gutter.current) gutter.current.scrollTop = e.currentTarget.scrollTop
+            }}
+            wrap="off"
+            spellCheck={false}
+            className="mono min-w-0 flex-1 resize-none bg-raised px-2.5 py-2 leading-[18px] whitespace-pre text-ink outline-none"
+          />
+        </div>
+        <div
+          role="group"
+          aria-label="Draft analysis"
+          className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-ink-2"
         >
-          {numbers}
-        </pre>
-        <textarea
-          aria-label="Draft text"
-          value={text}
-          onChange={(e) => setText(e.target.value)}
-          onScroll={(e) => {
-            if (gutter.current) gutter.current.scrollTop = e.currentTarget.scrollTop
-          }}
-          wrap="off"
-          spellCheck={false}
-          className="mono min-w-0 flex-1 resize-none bg-raised px-2.5 py-2 leading-[18px] whitespace-pre text-ink outline-none"
-        />
-      </div>
-      <div
-        role="group"
-        aria-label="Draft analysis"
-        className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-ink-2"
-      >
-        {!analysable ? (
-          <span className="text-muted">too long to analyse</span>
-        ) : broken ? (
-          <TokenEstimate tokens={{ estimate: null, reason: 'the base version cannot be read' }} />
-        ) : analysis.data ? (
-          <TokenEstimate tokens={analysis.data.tokens} />
-        ) : comparison.data ? (
-          <TokenDeltaText delta={comparison.data.tokens} />
-        ) : (base === null ? analysis : comparison).isError ? (
-          <span className="text-del-text">
-            Cannot analyse the draft: {errorMessage((base === null ? analysis : comparison).error)}
-          </span>
-        ) : (
-          <span className="text-muted">counting tokens…</span>
-        )}
-        {analysable && analysis.data?.variables && (
-          <>
-            <span className="text-rule-strong">|</span>
-            <VariableChips variables={analysis.data.variables} />
-          </>
-        )}
-        {analysable && !broken && comparison.data?.variables && (
-          <>
-            <span className="text-rule-strong">|</span>
-            {comparison.data.variables.right_error ? (
-              <span className="text-warn-text">
-                template does not parse ({parseErrorText(comparison.data.variables.right_error)})
-              </span>
-            ) : (
-              <VariableDiffChips diff={comparison.data.variables} />
-            )}
-          </>
+          {!analysable ? (
+            <span className="text-muted">too long to analyse</span>
+          ) : broken ? (
+            <TokenEstimate tokens={{ estimate: null, reason: 'the base version cannot be read' }} />
+          ) : analysis.data ? (
+            <TokenEstimate tokens={analysis.data.tokens} />
+          ) : comparison.data ? (
+            <TokenDeltaText delta={comparison.data.tokens} />
+          ) : (base === null ? analysis : comparison).isError ? (
+            <span className="text-del-text">
+              Cannot analyse the draft: {errorMessage((base === null ? analysis : comparison).error)}
+            </span>
+          ) : (
+            <span className="text-muted">counting tokens…</span>
+          )}
+          {analysable && analysis.data?.variables && (
+            <>
+              <span className="text-rule-strong">|</span>
+              <VariableChips variables={analysis.data.variables} />
+            </>
+          )}
+          {analysable && !broken && comparison.data?.variables && (
+            <>
+              <span className="text-rule-strong">|</span>
+              {comparison.data.variables.right_error ? (
+                <span className="text-warn-text">
+                  template does not parse ({parseErrorText(comparison.data.variables.right_error)})
+                </span>
+              ) : (
+                <VariableDiffChips diff={comparison.data.variables} />
+              )}
+            </>
+          )}
+        </div>
+        {confirming && (
+          <ConfirmDialog
+            title="Discard this draft?"
+            body="Its text is removed from this browser. The repository is not changed."
+            confirmLabel="Discard"
+            onCancel={() => setConfirming(false)}
+            onConfirm={() => {
+              stop()
+              discardDraft(storageKey)
+              setConfirming(false)
+              onDiscarded()
+            }}
+          />
         )}
       </div>
-      {confirming && (
-        <ConfirmDialog
-          title="Discard this draft?"
-          body="Its text is removed from this browser. The repository is not changed."
-          confirmLabel="Discard"
-          onCancel={() => setConfirming(false)}
-          onConfirm={() => {
-            stop()
-            discardDraft(storageKey)
-            setConfirming(false)
-            onDiscarded()
-          }}
-        />
-      )}
+      <AssistPanel
+        repoId={repoId}
+        at={at}
+        // an edit draft's buttons wait for its base text: the text goes in the base's newlines, and
+        // both buttons appear at once, so an answer is never dropped by Review this change
+        // appearing later; a base that cannot be read leaves Suggest improvements on the text as typed
+        improve={unread && !broken ? undefined : drafted}
+        // new-prompt drafts have no base to review against (§21.6)
+        review={known && baseText !== null ? { left: known, right: drafted } : undefined}
+        onUseAsDraft={rewriteHere}
+      />
     </div>
   )
 }

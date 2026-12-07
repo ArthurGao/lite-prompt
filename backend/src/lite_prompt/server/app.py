@@ -28,7 +28,6 @@ from lite_prompt.contracts import (
     DraftAnalyzeRequest,
     DraftDiffRequest,
     DraftPatchRequest,
-    DraftSide,
     ErrorBody,
     Health,
     OpenRequest,
@@ -48,7 +47,7 @@ from lite_prompt.errors import (
 )
 from lite_prompt.history import History
 from lite_prompt.review import Reviewer
-from lite_prompt.server.guard import Guard, Served, error_body
+from lite_prompt.server.guard import MAX_BODY, Guard, Served, error_body
 from lite_prompt.sources import Repos
 from lite_prompt.tokens import Counter
 from lite_prompt.visitors import RateLimiter, Visitors
@@ -64,6 +63,14 @@ ERRORS = {
     "5XX": "git failed, timed out or unreachable",
 }
 DRAFT_LIMIT = "at most 60 draft requests a minute from one address; try again shortly"
+# A write's body on the draft routes, and on the assistant's: a 100 000-character draft of
+# 4-byte characters (400 000 bytes) with, on /assist, the largest first answer a page sends back
+# (about 133 000 bytes in 4-byte characters; control characters but tabs and line endings are
+# refused) and a 4-byte label and question (about 6 000): 538 725 bytes measured, so for text
+# without control characters the character caps speak first; a draft dense in control characters
+# (six bytes each once JSON-escaped) may meet the body cap first, 413 (design §21.6).
+MAX_DRAFT_BODY = 512 * 1024
+MAX_ASSIST_BODY = 640 * 1024
 LOCAL_CLIENT = "loopback"  # the client of an assistant without codes: it has no per-address limit
 
 
@@ -286,8 +293,8 @@ def create_app(
     @app.post(f"{draft}/analyze", response_model=DraftAnalysis, dependencies=limited)
     def draftAnalyze(repo_id: str, body: DraftAnalyzeRequest) -> DraftAnalysis:
         """Tokens and template variables of a draft, for the editor's footer."""
-        repos.snapshot(repo_id, body.at)  # an unknown snapshot is 404; nothing else is read
-        return history.draft_analyze(body.path, body.text)
+        with repos.reading(repo_id, body.at) as snapshot:  # an unknown snapshot is 404
+            return history.draft_analyze(snapshot, body.path, body.text)
 
     @app.post(
         f"{draft}/patch",
@@ -301,12 +308,14 @@ def create_app(
             patch = history.draft_patch(snapshot, body.base, body.path, body.text)
         return PatchResponse(patch, headers={"Content-Disposition": _attachment(body.path)})
 
-    # The assistant (design §20.4, §20.6). Order of checks: an assistant at all → the code, once
-    # (`admit`, before the repository is read, so no request without one learns anything of it)
-    # → the allow-list (every side through `content`, before any budget) → the assistant's own:
-    # the stored answer (the diff is built only on a miss), then the limits and budgets, then
-    # the model. A follow-up by `answer_id` reads no side: the stored record holds the data
-    # block that passed the allow-list.
+    # The assistant (design §20.4, §20.6, §21.6). Order of checks: an assistant at all → the
+    # code, once (`admit`, before the repository is read, so no request without one learns
+    # anything of it) → the allow-list (every version side through `content`, before any
+    # budget) → the assistant's own: the stored answer (the diff is built only on a miss), then
+    # the limits and budgets, then the model. A follow-up by `answer_id` reads no side: the
+    # stored record holds the data block that passed the allow-list. A request with a draft
+    # side (at most one) has no stored answer: none is read or written (`answer_key=None`), and
+    # its follow-up carries the draft and the first answer again.
     def need_assistant() -> Assistant:
         if assistant is None:
             raise AssistDisabled()
@@ -329,8 +338,6 @@ def create_app(
     def askAssistant(repo_id: str, body: AssistRequest, request: Request) -> AssistAnswer:
         """Ask the model about a change or a prompt, or one follow-up on its answer."""
         helper = need_assistant()
-        if any(isinstance(side, DraftSide) for side in (body.left, body.right, body.target)):
-            raise BadAssist("the assistant takes versions only")  # P9b; P9c takes drafts
         who = helper.admit(body.code, client_of(helper, request))
         follow_up = body.follow_up
         if follow_up is not None and follow_up.answer_id is not None:
@@ -338,29 +345,39 @@ def create_app(
         make: Callable[[], assist.ChangeInput | assist.ImproveInput]
         left, right, target = body.left, body.right, body.target
         with repos.reading(repo_id, body.at) as snapshot:
-            if body.task == "review_change" and isinstance(left, Side) and isinstance(right, Side):
+            if body.task == "review_change" and left is not None and right is not None:
                 parts, make = history.change_input(snapshot, left, right)
-            elif body.task == "improve" and isinstance(target, Side):
+            elif body.task == "improve" and target is not None:
                 parts, make = history.improve_input(snapshot, target)
             else:  # AssistRequest's own check refuses these first
                 raise BadAssist("review_change takes left and right; improve takes a target")
-        key = assist.answer_id(body.task, parts, helper.model_id)
-        return helper.ask(who, body.task, key, lambda: assist.data_block(make()))
 
-    # exactly these routes' paths: a lookalike (`/draft/Diff`, `/draft/diff/x`, `/assist/x`)
-    # keeps 4 KB
+        # a draft's answer is never stored (design §21.6); its follow-up carries the first one
+        # (AssistRequest admits a first_answer only beside a draft)
+        key = None if body.drafts else assist.answer_id(body.task, parts, helper.model_id)
+        again = None
+        if follow_up is not None and follow_up.first_answer is not None:
+            again = (follow_up.first_answer, follow_up.question)
+        return helper.ask(who, body.task, key, lambda: assist.data_block(make()), follow_up=again)
+
+    # exactly these routes' paths take a large body (design §20.9, §21.3): a lookalike
+    # (`/draft/Diff`, `/draft/diff/x`, `/assist/x`) keeps the guard's 4 KB
     large = [
-        route.path_regex
+        (route.path_regex, MAX_ASSIST_BODY if route.path == assist_path else MAX_DRAFT_BODY)
         for route in app.routes
         if isinstance(route, APIRoute)
         and (route.path.startswith(f"{draft}/") or route.path == assist_path)
     ]
+
+    def body_limit(path: str) -> int:
+        return next((limit for pattern, limit in large if pattern.fullmatch(path)), MAX_BODY)
+
     app.add_middleware(
         Guard,
         origins=origins,
         token=token,
         served=served,
-        large_body=lambda path: any(pattern.fullmatch(path) for pattern in large),
+        body_limit=body_limit,
     )
 
     index = static_dir / "index.html" if static_dir else None

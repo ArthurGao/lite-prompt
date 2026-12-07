@@ -43,3 +43,32 @@ test('P9b: review a change, ask one follow-up, the input closes', async ({ page 
   // the diff stayed where it was
   await expect(page.locator('ins', { hasText: 'only' }).first()).toBeVisible()
 })
+
+// The fake answers every ask with the same result, whose rewrite is this text.
+const REWRITE = 'You answer only from the sources below, {{ title }}.\nIf they do not answer, say so.\n语气：简洁。\n'
+
+test('P9c: Suggest improvements on v3 → Use as draft → the editor reviews the draft', async ({ page }) => {
+  const { repo_id } = fixture()
+  await page.goto(`/#/repos/${repo_id}?path=prompts%2Fanswer.j2`)
+  const shown = page.getByRole('region', { name: 'Version', exact: true })
+  await expect(shown).toContainText('v3 ')
+
+  await page.getByRole('button', { name: 'Assistant' }).click()
+  const panel = page.getByRole('complementary', { name: 'Assistant' })
+  await expect(panel.getByText(/^local · \d+ left today$/)).toBeVisible() // the P9b test spent some
+  await panel.getByRole('button', { name: 'Suggest improvements' }).click()
+  await expect(panel.getByLabel('Suggested rewrite')).toHaveText(REWRITE)
+  await panel.getByRole('button', { name: 'Use as draft' }).click()
+
+  // no draft yet: made at once on v3, and opened in the editor
+  await expect(page).toHaveURL(/\/draft\?.*path=prompts%2Fanswer\.j2/)
+  await expect(page.getByRole('textbox', { name: 'Draft text' })).toHaveValue(REWRITE)
+  await expect(page.getByText(/based on v3/)).toBeVisible()
+
+  await page.getByRole('button', { name: 'Assistant' }).click()
+  const editorPanel = page.getByRole('complementary', { name: 'Assistant' })
+  await expect(editorPanel.getByText(/^local · \d+ left today$/)).toBeVisible()
+  await editorPanel.getByRole('button', { name: 'Review this change' }).click()
+  await expect(editorPanel.getByTestId('verdict')).toHaveText('mixed')
+  await expect(editorPanel.getByTestId('answer-footer')).toHaveText('fake-model') // a draft's answer is never cached
+})

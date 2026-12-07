@@ -8,8 +8,15 @@ import { DiffView, lineId } from '@/components/DiffView'
 import { BaseProblems } from '@/components/DraftEditor'
 import { LoadError, Loading, MarkChip, Notice, WorktreeBadge } from '@/components/ui'
 import { revealQuote } from '@/lib/assist'
-import { describeBase, useDraftBase } from '@/lib/draftBase'
-import { DRAFT, DRAFT_ELSEWHERE, DRAFT_LABEL, draftKey, useDraft, withBaseNewlines } from '@/lib/drafts'
+import { baseOf, describeBase, useDraftBase, useRewriteToDraft } from '@/lib/draftBase'
+import {
+  DRAFT,
+  DRAFT_ELSEWHERE,
+  DRAFT_LABEL,
+  draftKey,
+  useDraft,
+  withBaseNewlines,
+} from '@/lib/drafts'
 import { relativeAge, versionLabel, versionSha } from '@/lib/format'
 import { fullSymbol, groupPrompts, isUncertain, versionByRev } from '@/lib/prompts'
 import { type DiffSides, WORKTREE, diffQuery, draftDiffQuery, promptsQuery, versionsQuery } from '@/lib/queries'
@@ -282,19 +289,11 @@ type CompareProps = {
   full: boolean
 }
 
-/**
- * Two known versions (`GET /diff`), with the assistant's "Review this change" beside them (design
- * §20.7). An answer's quote is looked for in the diff's lines on screen (a collapsed region is not).
- */
-function KnownCompare({ repoId, at, sides, layout, full }: CompareProps) {
-  const diff = useQuery(diffQuery(repoId, at, sides, full))
-  const leftVersions = useQuery(versionsQuery(repoId, at, sides.leftPath))
-  const rightVersions = useQuery(versionsQuery(repoId, at, sides.rightPath))
-  const leftVersion = versionByRev(leftVersions.data?.versions, sides.leftRev)
-  const rightVersion = versionByRev(rightVersions.data?.versions, sides.rightRev)
+/** Scrolls to the first line of `diff` on screen (inside `shown`) that holds an answer's quote. */
+function useDiffQuote(diff: Diff | undefined) {
   const shown = useRef<HTMLDivElement>(null)
   const showQuote = (quote: string): boolean => {
-    const lines = diff.data?.hunks.flatMap((hunk) => hunk.lines) ?? []
+    const lines = diff?.hunks.flatMap((hunk) => hunk.lines) ?? []
     return revealQuote(
       lines.map((l) => l.text),
       quote,
@@ -304,6 +303,24 @@ function KnownCompare({ repoId, at, sides, layout, full }: CompareProps) {
       },
     )
   }
+  return { shown, showQuote }
+}
+
+/**
+ * Two known versions (`GET /diff`), with the assistant's "Review this change" beside them (design
+ * §20.7). An answer's quote is looked for in the diff's lines on screen (a collapsed region is not);
+ * its rewrite improves the right side, so Use as draft fills that prompt's draft (§21.6).
+ */
+function KnownCompare({ repoId, at, sides, layout, full }: CompareProps) {
+  const diff = useQuery(diffQuery(repoId, at, sides, full))
+  const leftVersions = useQuery(versionsQuery(repoId, at, sides.leftPath))
+  const rightVersions = useQuery(versionsQuery(repoId, at, sides.rightPath))
+  const leftVersion = versionByRev(leftVersions.data?.versions, sides.leftRev)
+  const rightVersion = versionByRev(rightVersions.data?.versions, sides.rightRev)
+  const { shown, showQuote } = useDiffQuote(diff.data)
+  const toDraft = useRewriteToDraft(repoId, at)
+  // Use as draft fills the right side's prompt's draft, on that version (design §21.6)
+  const base = rightVersion && baseOf(sides.rightPath, rightVersion)
   return (
     <div className="flex flex-col gap-3 lg:flex-row lg:items-start">
       <div ref={shown} className="flex min-w-0 flex-1 flex-col gap-2.5">
@@ -317,14 +334,14 @@ function KnownCompare({ repoId, at, sides, layout, full }: CompareProps) {
         />
       </div>
       <AssistPanel
-        task="review_change"
         repoId={repoId}
         at={at}
-        sides={{
+        review={{
           left: { path: sides.leftPath, rev: sides.leftRev },
           right: { path: sides.rightPath, rev: sides.rightRev },
         }}
         onQuote={showQuote}
+        onUseAsDraft={base && toDraft(sides.rightPath, base)}
       />
     </div>
   )
@@ -334,6 +351,8 @@ function KnownCompare({ repoId, at, sides, layout, full }: CompareProps) {
  * A known version and the draft on `side` (`POST /draft/diff`): the draft is read from this
  * browser, the only one that has it, and sent in its base's newline style, as the editor sends it.
  * A base that cannot be read leaves that style unknown: the page says why and asks for nothing.
+ * The assistant reviews the same two sides; Use as draft fills the right side's draft — the draft
+ * itself, or the right version's prompt's draft on that version (design §21.6).
  */
 function DraftCompare({ repoId, at, sides, side, layout, full }: CompareProps & { side: SideName }) {
   const { repo } = useSnapshot()
@@ -346,6 +365,8 @@ function DraftCompare({ repoId, at, sides, side, layout, full }: CompareProps & 
   const diff = useQuery(draftDiffQuery(repoId, at, ready ? known : undefined, { side, path, text }, full))
   const versions = useQuery(versionsQuery(repoId, at, known.path))
   const version = versionByRev(versions.data?.versions, known.rev)
+  const { shown, showQuote } = useDiffQuote(diff.data)
+  const toDraft = useRewriteToDraft(repoId, at)
   if (!draft) return <Notice tone="warn">{DRAFT_ELSEWHERE}</Notice>
 
   const draftHeader = (
@@ -354,6 +375,11 @@ function DraftCompare({ repoId, at, sides, side, layout, full }: CompareProps & 
     </span>
   )
   const knownHeader = <SideHeader version={version} />
+  const drafted = { path, text }
+  // Use as draft fills the right side's draft (design §21.6): this draft when it is on the right, else
+  // the right version's prompt's draft, on that version
+  const useAsDraft =
+    side === 'right' ? toDraft(path) : version && toDraft(known.path, baseOf(known.path, version))
   return (
     <>
       <Notice tone="warn">
@@ -370,16 +396,29 @@ function DraftCompare({ repoId, at, sides, side, layout, full }: CompareProps & 
       {base.broken ? (
         <BaseProblems base={base} />
       ) : (
-        <CompareView
-          diff={diff}
-          left={side === 'left' ? undefined : version}
-          right={side === 'right' ? undefined : version}
-          headers={
-            side === 'left' ? { left: draftHeader, right: knownHeader } : { left: knownHeader, right: draftHeader }
-          }
-          layout={layout}
-          full={full}
-        />
+        <div className="flex flex-col gap-3 lg:flex-row lg:items-start">
+          <div ref={shown} className="flex min-w-0 flex-1 flex-col gap-2.5">
+            <CompareView
+              diff={diff}
+              left={side === 'left' ? undefined : version}
+              right={side === 'right' ? undefined : version}
+              headers={
+                side === 'left' ? { left: draftHeader, right: knownHeader } : { left: knownHeader, right: draftHeader }
+              }
+              layout={layout}
+              full={full}
+            />
+          </div>
+          {ready && (
+            <AssistPanel
+              repoId={repoId}
+              at={at}
+              review={side === 'left' ? { left: drafted, right: known } : { left: known, right: drafted }}
+              onQuote={showQuote}
+              onUseAsDraft={useAsDraft}
+            />
+          )}
+        </div>
       )}
     </>
   )

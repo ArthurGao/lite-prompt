@@ -4,7 +4,7 @@ import { type ReactNode, useState } from 'react'
 import type { RepoDetail } from '@/client/types.gen'
 import { DraftEditor } from '@/components/DraftEditor'
 import { LoadError, Loading, Notice } from '@/components/ui'
-import { describeBase } from '@/lib/draftBase'
+import { baseOf, describeBase } from '@/lib/draftBase'
 import { type Draft, type DraftBase, draftKey, loadDraft, newDraftKey, newDraftPathError } from '@/lib/drafts'
 import { fullSymbol, isCode, versionByRev } from '@/lib/prompts'
 import { WORKTREE, contentQuery, promptsQuery, versionsQuery } from '@/lib/queries'
@@ -159,7 +159,7 @@ function EditDraft({
   const text = content.data?.text
   if (initial === null && version !== undefined && text !== undefined) {
     // set while rendering (React's "adjusting state when a prop changes"): no extra commit
-    setInitial(fresh(text, { path: id, rev: version.rev, number: version.number }))
+    setInitial(fresh(text, baseOf(id, version)))
   }
   const title = prompt && isCode(prompt) ? fullSymbol(prompt) : id
 

@@ -1,6 +1,6 @@
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import type { Diff, DraftAnalysis, VersionList } from '@/client/types.gen'
+import type { AssistAnswer, AssistResult, Diff, DraftAnalysis, VersionList } from '@/client/types.gen'
 import { type Draft, draftKey, loadDraft, newDraftKey, saveDraft } from '@/lib/drafts'
 import {
   C2,
@@ -14,6 +14,7 @@ import {
   codeVersions,
   content,
   diff,
+  localInfo,
   mixedPrompts,
   repo,
   versions,
@@ -77,6 +78,8 @@ function api(
     versions?: () => VersionList | undefined
     /** revs whose /content answers 404 */
     missing?: string[]
+    /** serve the assistant (local mode) with this button answer; none without it */
+    assist?: AssistAnswer
   } = {},
 ) {
   const posts: Posted[] = []
@@ -95,9 +98,17 @@ function api(
       if (url.pathname === `${BASE}/draft/patch`) {
         return { body: options.patch ?? 'diff --git a/x b/x\n', contentType: 'text/x-diff' }
       }
+      if (options.assist && url.pathname === '/api/assist/check') {
+        return { body: { name: 'local', remaining_today: 99 } }
+      }
+      if (options.assist && url.pathname === `${BASE}/assist`) {
+        return { body: body.follow_up ? { ...options.assist, result: null, text: 'Because.' } : options.assist }
+      }
       return undefined
     }
     switch (url.pathname) {
+      case '/api/info':
+        return options.assist ? { body: { ...localInfo, assist: { needs_code: false, limits } } } : undefined
       case BASE:
         return { body: repo }
       case `${BASE}/prompts`:
@@ -117,6 +128,27 @@ function api(
     return undefined
   }
   return { handler, posts }
+}
+
+const limits = { calls_per_code_per_day: 30, calls_per_day: 100 }
+
+const RESULT: AssistResult = {
+  verdict: null,
+  summary: 'Say who reads the answer.',
+  issues: [],
+  suggestions: ['Name the reader.'],
+  rewrite: 'You answer the reader.\n{{ question }}\n',
+}
+
+const ANSWER: AssistAnswer = {
+  answer_id: 'b'.repeat(64),
+  task: 'improve',
+  cached: false,
+  truncated: [],
+  model: { id: 'fake-model', backend: 'fake' },
+  remaining_today: 98,
+  result: RESULT,
+  text: null,
 }
 
 const EDIT_KEY = draftKey(repo, PATH)
@@ -184,6 +216,22 @@ describe('Edit', () => {
     await waitFor(() => expect(editor().value).toBe('Kept text.\n'))
     expect(screen.getByText(notice).textContent).toBe(notice)
     expect(stored()).toEqual(kept)
+  })
+
+  it('offers no Edit once the working copy shown is deleted on disk (final review M2)', async () => {
+    let list: VersionList = versions
+    mockApi(api({ versions: () => list }).handler)
+    const { queryClient } = renderApp(`/repos/${REPO_ID}?at=${SHA_NOW}&path=${PATH}&rev=WORKTREE`)
+    expect((await screen.findByRole('link', { name: 'Edit' })).getAttribute('href')).toContain('base_rev=WORKTREE')
+
+    // the file is deleted on disk: the same WORKTREE row, now `deleted`; its text stays cached
+    list = {
+      ...versions,
+      versions: versions.versions.map((v) => (v.kind === 'worktree' ? { ...v, kind: 'deleted' as const } : v)),
+    }
+    await act(() => queryClient.invalidateQueries({ queryKey: ['versions'] }))
+    await screen.findByText('This prompt is deleted in the working copy.')
+    expect(screen.queryByRole('link', { name: 'Edit' })).toBeNull()
   })
 
   it('bases a draft opened on the working copy on WORKTREE', async () => {
@@ -673,5 +721,165 @@ describe('prompts pane', () => {
     expect(within(nav).getAllByText('draft').map((chip) => chip.closest('a')?.title)).toEqual([PATH])
     const drafts = within(nav).getByRole('list', { name: 'Drafts' })
     expect(within(drafts).getAllByRole('link').map((a) => a.textContent)).toEqual(['summary.txtprompts'])
+  })
+})
+
+describe('assistant on the editor', () => {
+  const ASSIST = `${BASE}/assist`
+
+  /** Opens the editor's assistant panel once it is ready; returns it. */
+  async function openPanel() {
+    fireEvent.click(await screen.findByRole('button', { name: 'Assistant' }))
+    const panel = screen.getByRole('complementary', { name: 'Assistant' })
+    await within(panel).findByText('local · 99 left today')
+    return panel
+  }
+
+  it('an edit draft offers both buttons and sends the draft, in its base’s newlines, as target and right', async () => {
+    const { handler, posts } = api({ v2Text: 'Answer tersely.\r\n{{ question }}\r\n', assist: ANSWER })
+    mockApi(handler)
+    renderApp(`/repos/${REPO_ID}/draft?at=${SHA_NOW}&path=${PATH}&base_rev=${V2}`)
+    await waitFor(() => expect(editor().value).toBe('Answer tersely.\n{{ question }}\n')) // a textarea's value has LF
+    fireEvent.change(editor(), { target: { value: 'Answer briefly.\n{{ question }}\n' } })
+    const panel = await openPanel()
+    const sent = { path: PATH, text: 'Answer briefly.\r\n{{ question }}\r\n' }
+
+    fireEvent.click(within(panel).getByRole('button', { name: 'Suggest improvements' }))
+    await within(panel).findByText(RESULT.summary)
+    expect(posts.filter((post) => post.path === ASSIST).at(-1)?.body).toEqual({
+      task: 'improve',
+      at: SHA_NOW,
+      target: sent,
+    })
+
+    fireEvent.click(within(panel).getByRole('button', { name: 'Review this change' }))
+    await waitFor(() => expect(posts.filter((post) => post.path === ASSIST)).toHaveLength(2))
+    expect(posts.filter((post) => post.path === ASSIST).at(-1)?.body).toEqual({
+      task: 'review_change',
+      at: SHA_NOW,
+      left: { path: PATH, rev: V2 },
+      right: sent,
+    })
+  })
+
+  it('an edit draft offers its buttons only once the base text is read, then sends the base’s newlines', async () => {
+    // final review (Task 14 m3): asked before, the text went with LF, and Review this change
+    // appearing later started the panel over, dropping the answer
+    const at = '2026-12-07T10:00:00Z'
+    const kept: Draft = { text: 'Answer briefly.\n', base: { path: PATH, rev: V2, number: 2 }, created: at, updated: at }
+    localStorage.setItem(EDIT_KEY, JSON.stringify(kept))
+    const { handler, posts } = api({ v2Text: 'Answer tersely.\r\n', assist: ANSWER })
+    let release = () => {}
+    const held = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    mockApi(async (url, request) => {
+      if (url.pathname === `${BASE}/content` && url.searchParams.get('rev') === V2) await held
+      return handler(url, request)
+    })
+    renderApp(`/repos/${REPO_ID}/draft?at=${SHA_NOW}&path=${PATH}`)
+    await waitFor(() => expect(editor().value).toBe('Answer briefly.\n'))
+    const panel = await openPanel()
+    expect(within(panel).queryByRole('button', { name: 'Suggest improvements' })).toBeNull()
+    expect(within(panel).queryByRole('button', { name: 'Review this change' })).toBeNull()
+
+    act(() => release())
+    fireEvent.click(await within(panel).findByRole('button', { name: 'Suggest improvements' }))
+    await within(panel).findByText(RESULT.summary)
+    expect(within(panel).getByRole('button', { name: 'Review this change' })).toBeInTheDocument()
+    expect(posts.filter((post) => post.path === ASSIST).map((post) => post.body)).toEqual([
+      { task: 'improve', at: SHA_NOW, target: { path: PATH, text: 'Answer briefly.\r\n' } },
+    ])
+  })
+
+  it('a draft whose base cannot be read still offers Suggest improvements, on the text as typed', async () => {
+    const at = '2026-12-07T10:00:00Z'
+    const kept: Draft = { text: 'Kept.\n', base: { path: PATH, rev: 'WORKTREE', number: null }, created: at, updated: at }
+    localStorage.setItem(EDIT_KEY, JSON.stringify(kept))
+    const { handler, posts } = api({ missing: ['WORKTREE'], assist: ANSWER })
+    mockApi(handler)
+    renderApp(`/repos/${REPO_ID}/draft?at=${SHA_NOW}&path=${PATH}`)
+    await screen.findByText(/Cannot read the base version/)
+    const panel = await openPanel()
+    expect(within(panel).queryByRole('button', { name: 'Review this change' })).toBeNull()
+    fireEvent.click(within(panel).getByRole('button', { name: 'Suggest improvements' }))
+    await within(panel).findByText(RESULT.summary)
+    expect(posts.filter((post) => post.path === ASSIST).map((post) => post.body)).toEqual([
+      { task: 'improve', at: SHA_NOW, target: { path: PATH, text: 'Kept.\n' } },
+    ])
+  })
+
+  it('a new-prompt draft offers Suggest improvements only', async () => {
+    const { handler, posts } = api({ assist: ANSWER })
+    mockApi(handler)
+    renderApp(`/repos/${REPO_ID}/draft?at=${SHA_NOW}&new=prompts%2Fsummary.txt`)
+    await waitFor(() => expect(editor().value).toBe(''))
+    fireEvent.change(editor(), { target: { value: 'Summarise {{ doc }}.\n' } })
+    const panel = await openPanel()
+    expect(within(panel).queryByRole('button', { name: 'Review this change' })).toBeNull()
+    fireEvent.click(within(panel).getByRole('button', { name: 'Suggest improvements' }))
+    await within(panel).findByText(RESULT.summary)
+    expect(posts.filter((post) => post.path === ASSIST).map((post) => post.body)).toEqual([
+      { task: 'improve', at: SHA_NOW, target: { path: 'prompts/summary.txt', text: 'Summarise {{ doc }}.\n' } },
+    ])
+  })
+
+  it('follows up on the text it was asked about, not a later edit', async () => {
+    const { handler, posts } = api({ assist: ANSWER })
+    mockApi(handler)
+    renderApp(`/repos/${REPO_ID}/draft?at=${SHA_NOW}&path=${PATH}&base_rev=${V2}`)
+    await waitFor(() => expect(editor().value).toBe(V2_TEXT))
+    const panel = await openPanel()
+    fireEvent.click(within(panel).getByRole('button', { name: 'Suggest improvements' }))
+    await within(panel).findByText(RESULT.summary)
+
+    fireEvent.change(editor(), { target: { value: 'Typed after the answer.\n' } })
+    expect(within(panel).getByText(RESULT.summary)).toBeInTheDocument() // the answer stays
+    fireEvent.change(within(panel).getByPlaceholderText('Ask a follow-up…'), { target: { value: 'why?' } })
+    fireEvent.click(within(panel).getByRole('button', { name: 'Ask' }))
+    await within(panel).findByText('Because.')
+    expect(posts.filter((post) => post.path === ASSIST).at(-1)?.body).toEqual({
+      task: 'improve',
+      at: SHA_NOW,
+      target: { path: PATH, text: V2_TEXT },
+      follow_up: { first_answer: RESULT, question: 'why?' },
+    })
+  })
+
+  it('Use as draft puts the rewrite into the editor at once while the draft is its base', async () => {
+    mockApi(api({ assist: ANSWER }).handler)
+    const { router } = renderApp(`/repos/${REPO_ID}/draft?at=${SHA_NOW}&path=${PATH}&base_rev=${V2}`)
+    await waitFor(() => expect(editor().value).toBe(V2_TEXT))
+    const panel = await openPanel()
+    fireEvent.click(within(panel).getByRole('button', { name: 'Suggest improvements' }))
+    await within(panel).findByText(RESULT.summary)
+    fireEvent.click(within(panel).getByRole('button', { name: 'Use as draft' }))
+
+    await waitFor(() => expect(editor().value).toBe(RESULT.rewrite))
+    expect(screen.queryByRole('dialog')).toBeNull()
+    await waitFor(() => expect(stored()?.text).toBe(RESULT.rewrite))
+    expect(stored()?.base).toEqual({ path: PATH, rev: V2, number: 2 })
+    expect(router.state.location.pathname).toBe(`/repos/${REPO_ID}/draft`)
+  })
+
+  it('Use as draft on an edited draft asks first; Cancel keeps the text, Replace puts the rewrite in', async () => {
+    mockApi(api({ assist: ANSWER }).handler)
+    renderApp(`/repos/${REPO_ID}/draft?at=${SHA_NOW}&path=${PATH}&base_rev=${V2}`)
+    await waitFor(() => expect(editor().value).toBe(V2_TEXT))
+    fireEvent.change(editor(), { target: { value: 'My own words.\n' } })
+    const panel = await openPanel()
+    fireEvent.click(within(panel).getByRole('button', { name: 'Suggest improvements' }))
+    await within(panel).findByText(RESULT.summary)
+
+    fireEvent.click(within(panel).getByRole('button', { name: 'Use as draft' }))
+    const dialog = await screen.findByRole('dialog', { name: 'Replace the draft?' })
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }))
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    expect(editor().value).toBe('My own words.\n')
+
+    fireEvent.click(within(panel).getByRole('button', { name: 'Use as draft' }))
+    fireEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Replace' }))
+    await waitFor(() => expect(editor().value).toBe(RESULT.rewrite))
+    await waitFor(() => expect(stored()?.text).toBe(RESULT.rewrite))
   })
 })

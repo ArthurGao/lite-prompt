@@ -15,6 +15,9 @@ services:
     environment:
       LITE_PROMPT_PROXY_SECRET: ${LITE_PROMPT_PROXY_SECRET:?set LITE_PROMPT_PROXY_SECRET in .env}
       LITE_PROMPT_GITHUB_TOKEN: ${LITE_PROMPT_GITHUB_TOKEN:-}
+      # the assistant's access codes (design §20.3); empty is fine without [assist] in the
+      # config, and with it the start refuses, naming the variable
+      LITE_PROMPT_ASSIST_CODES: ${LITE_PROMPT_ASSIST_CODES:-}
     volumes:
       - data:/data
       - ${LITE_PROMPT_CONFIG:-./lite-prompt.toml}:/etc/lite-prompt/lite-prompt.toml:ro

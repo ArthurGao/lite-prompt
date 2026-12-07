@@ -894,16 +894,17 @@ class History:
     def _side(self, snapshot: Snapshot, side: Side | DraftSide) -> tuple[Side | DraftRef, _Side]:
         """One side read, and how the answer names it: a draft by its label, never its text."""
         if isinstance(side, DraftSide):
-            return DraftRef(path=side.path, draft=True), self._draft_read(side.path, side.text)
+            read = self._draft_read(snapshot, side.path, side.text)
+            return DraftRef(path=side.path, draft=True), read
         return side, self.content(snapshot, side.path, side.rev)
 
     # --- drafts (design §21.3): text from the browser, computed on and never stored. The request
     # models check a draft's size and label before any route runs; a known side goes through
     # `content`, so the allow-list runs before anything is read.
 
-    def draft_analyze(self, path: str, text: str) -> DraftAnalysis:
+    def draft_analyze(self, snapshot: Snapshot, path: str, text: str) -> DraftAnalysis:
         """The editor's footer: tokens and variables of a draft."""
-        read = self._draft_read(path, text)
+        read = self._draft_read(snapshot, path, text)
         return DraftAnalysis(tokens=read.tokens, variables=read.variables)
 
     def draft_patch(self, snapshot: Snapshot, base: Side | None, path: str, text: str) -> str:
@@ -920,21 +921,29 @@ class History:
             raise NotAFile(f"{base.path!r} is a prompt in code: its draft has no patch")
         return make_patch(path, version.text, text)
 
-    # --- the assistant's inputs (design §20.5): each side goes through `content`, so the
-    # allow-list runs before anything is read, and before the route touches any budget. Each
-    # returns the parts that name the input for the answer store (`assist.answer_id`), and the
-    # input itself to build on a miss only: the diff is never computed for a stored answer.
+    # --- the assistant's inputs (design §20.5): each version side goes through `content`, so
+    # the allow-list runs before anything is read, and before the route touches any budget; a
+    # draft side (design §21.6) is read from its text alone, its label never opened. Each
+    # returns the parts that name the input for the answer store (`assist.answer_id`; the route
+    # stores no answer on a draft), and the input itself to build on a miss only: the diff is
+    # never computed for a stored answer.
 
     def change_input(
-        self, snapshot: Snapshot, left: Side, right: Side
+        self, snapshot: Snapshot, left: Side | DraftSide, right: Side | DraftSide
     ) -> tuple[list[str], Callable[[], ChangeInput]]:
         """A change for `review_change`: both texts, their diff, variables and tokens, the
-        subjects of the versions between them, the code around the right side. Its parts: each
-        side's identity, the subjects, the code context."""
-        a = self.content(snapshot, left.path, left.rev)
-        b = self.content(snapshot, right.path, right.rev)
-        subjects = self._subjects(snapshot, left, right)
-        code = _code_text(b.code_context)
+        subjects of the versions between them (none when a side is a draft), the code around
+        the right side (around the left when the right is a draft: the version it edits). Its
+        parts: each side's identity, the subjects, the code context."""
+        if isinstance(left, DraftSide) and isinstance(right, DraftSide):
+            raise BadDraft("at most one side is a draft")
+        _, a = self._side(snapshot, left)
+        _, b = self._side(snapshot, right)
+        subjects: list[str] = []
+        if isinstance(left, Side) and isinstance(right, Side):
+            subjects = self._subjects(snapshot, left, right)
+        # the code around the right side; a draft on the right borrows the version it edits'
+        code = _code_text(_context(a) if isinstance(right, DraftSide) else _context(b))
 
         def build() -> ChangeInput:
             diff = diff_texts(a.text, b.text, context=ASSIST_CONTEXT)  # no Diff model built
@@ -951,11 +960,12 @@ class History:
         return [_identity(a), _identity(b), json.dumps(subjects), code or ""], build
 
     def improve_input(
-        self, snapshot: Snapshot, side: Side
+        self, snapshot: Snapshot, side: Side | DraftSide
     ) -> tuple[list[str], Callable[[], ImproveInput]]:
-        """One version for `improve`: its text, variables, tokens, the code around it."""
-        read = self.content(snapshot, side.path, side.rev)
-        code = _code_text(read.code_context)
+        """One version or draft for `improve`: its text, variables, tokens, the code around a
+        version in code (a draft has none: its label is never opened)."""
+        _, read = self._side(snapshot, side)
+        code = _code_text(_context(read))
         return [_identity(read), code or ""], lambda: ImproveInput(
             read.text, read.variables, read.tokens, code
         )
@@ -976,10 +986,12 @@ class History:
         between = [v for v in indexed.histories[owner].versions if new.pos <= v.pos < old.pos]
         return [v.subject for v in reversed(between)]
 
-    def _draft_read(self, path: str, text: str) -> _Read:
-        """A draft read as its label names it: a prompt in code's id (`path#symbol`, as an edit
-        of one is labelled) reads placeholders, as that prompt's content does."""
-        variables = _variables(path, text, code=parse_id(path) is not None)
+    def _draft_read(self, snapshot: Snapshot, path: str, text: str) -> _Read:
+        """A draft read as its label names it: the id of a prompt in code at the snapshot (as an
+        edit of one is labelled, `path#symbol`) reads placeholders, as that prompt's content
+        does; any other label, a prompt file's path with a `#` in it included, file rules."""
+        code = parse_id(path) is not None and path in self._indexed(snapshot).code
+        variables = _variables(path, text, code=code)
         return _Read(text=text, tokens=self._counter.count(text), variables=variables)
 
 
@@ -1006,11 +1018,16 @@ def _compared(
     )
 
 
-def _identity(read: Content) -> str:
+def _context(read: _Side) -> CodeContext | None:
+    """The code around a version in code; a draft has none."""
+    return read.code_context if isinstance(read, Content) else None
+
+
+def _identity(read: _Side) -> str:
     """What names a side's text for the answer store: a prompt file version's blob; else (the
-    working copy, which has no blob, or a prompt in code, whose blob is its whole file's) the
-    sha256 of the text itself."""
-    if read.blob is not None and read.code_context is None:
+    working copy, which has no blob, a prompt in code, whose blob is its whole file's, or a
+    draft) the sha256 of the text itself."""
+    if isinstance(read, Content) and read.blob is not None and read.code_context is None:
         return read.blob
     return "text:" + hashlib.sha256(read.text.encode()).hexdigest()
 
