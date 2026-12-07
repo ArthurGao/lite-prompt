@@ -71,10 +71,39 @@ export function findQuote(lines: readonly string[], quote: string): number {
   return needle === null ? -1 : lines.findIndex((line) => line.includes(needle))
 }
 
-/** Scrolls a found line into view; false when there is none (the panel then says so). */
+/** How long a revealed line stays marked (`data-flash`, styles.css: its fade lasts as long). */
+export const FLASH_MS = 1500
+
+const flashTimers = new WeakMap<Element, ReturnType<typeof setTimeout>>()
+
+/**
+ * Marks `line` with `data-flash` for `FLASH_MS`, so a line already on screen still shows which one
+ * was meant. A second reveal of the same line starts the time and the animation over. An attribute,
+ * not a class: React owns `className` and would drop or keep a class it did not set.
+ */
+function flashLine(line: Element) {
+  const running = flashTimers.get(line)
+  if (running !== undefined) {
+    clearTimeout(running)
+    line.removeAttribute('data-flash')
+    line.getBoundingClientRect() // a style flush, so the animation restarts
+  }
+  line.setAttribute('data-flash', '')
+  flashTimers.set(
+    line,
+    setTimeout(() => {
+      line.removeAttribute('data-flash')
+      flashTimers.delete(line)
+    }, FLASH_MS),
+  )
+}
+
+/** Scrolls a found line into view and marks it briefly; false when there is none (the panel then
+ * says so). */
 export function revealLine(line: Element | null | undefined): boolean {
   if (!line) return false
   line.scrollIntoView?.({ block: 'center', behavior: prefersReducedMotion() ? 'auto' : 'smooth' })
+  flashLine(line)
   return true
 }
 

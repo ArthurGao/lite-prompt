@@ -4,14 +4,16 @@ import { type ReactNode, useId } from 'react'
 import type { AppInfo, RepoSummary } from '@/client/types.gen'
 import { LoadError } from '@/components/ui'
 import { duration } from '@/lib/format'
-import { type ShowMe, guideLinks } from '@/lib/guide'
+import { type AssistMode, type ShowMe, assistMode, guideLinks } from '@/lib/guide'
 import { infoQuery, promptsQuery, reposQuery } from '@/lib/queries'
 
 export const Route = createFileRoute('/guide')({ component: Guide })
 
 /**
- * "How to use": five short steps. Each "Show me" link opens the first listed repository (the
- * demo) at the place the step talks about, with that control highlighted (`hl`, lib/spotlight.ts).
+ * "How to use": seven short steps, in the order a visitor meets things: open, read, compare, then
+ * draft and ask the assistant (both build on versions and compares), and the keys last as a
+ * reference. Each "Show me" link opens the first listed repository (the demo) at the place the
+ * step talks about, with that control highlighted (`hl`, lib/spotlight.ts).
  */
 function Guide() {
   const info = useQuery(infoQuery()).data
@@ -22,7 +24,8 @@ function Guide() {
     enabled: demo !== undefined,
   })
   // links wait for the prompt list; without one they still open the repo, at its first prompt
-  const links = demo && !prompts.isPending ? guideLinks(prompts.data?.prompts ?? []) : undefined
+  const assist = assistMode(info)
+  const links = demo && !prompts.isPending ? guideLinks(prompts.data?.prompts ?? [], assist) : undefined
   const show = (to: ShowMe | undefined, what: string) =>
     demo && to ? <ShowMeLink demo={demo} to={to} what={what} /> : null
 
@@ -109,7 +112,32 @@ function Guide() {
         </p>
       </Step>
 
-      <Step title="5. Keys" showMe={show(links?.keys, 'the keys')}>
+      <Step
+        title="5. Edit a prompt as a draft"
+        showMe={
+          <>
+            {show(links?.edit, 'the Edit button')}
+            {show(links?.newDraft, 'the New draft button')}
+          </>
+        }
+      >
+        <p>
+          Press “Edit” on a version to change its text, or “New draft” at the top of the prompts pane to
+          start a new prompt file. A draft lives only in this browser, never in git: it is saved as you
+          type and stays until you press “Discard”.
+        </p>
+        <p>
+          The versions pane lists it as a “Draft” row with its own <Pick side="L" /> / <Pick side="R" />,
+          so you can compare it with any version. Take it with you through “Copy”, “Download”, or
+          “Download patch” — a file that <Mono>git apply</Mono> applies to your own clone.
+        </p>
+      </Step>
+
+      <Step title="6. Ask the assistant" showMe={show(links?.assist, 'the Assistant tab')}>
+        <AssistStep mode={assist} />
+      </Step>
+
+      <Step title="7. Keys" showMe={show(links?.keys, 'the keys')}>
         <p>
           <Kbd>J</Kbd> / <Kbd>K</Kbd> move to the next older / newer version. <Pick side="L" /> /{' '}
           <Pick side="R" /> are the buttons on each version that pick the two sides of a compare.
@@ -158,6 +186,28 @@ function OpenStep({ info }: { info: AppInfo | undefined }) {
   )
 }
 
+/** What the assistant step says about access, per mode. */
+const ASSIST_ACCESS: Record<AssistMode, string> = {
+  none: 'This viewer has no assistant switched on.',
+  code: 'Here it needs an access code from the owner, who gives them out. Paste it in the panel once; this browser keeps it until you press “Forget code”.',
+  nocode: 'Here it needs no code.',
+}
+
+function AssistStep({ mode }: { mode: AssistMode | undefined }) {
+  return (
+    <>
+      <p>
+        Open the “Assistant” tab beside a compare, a version’s text or a draft. “Review this change” says
+        whether a change does what it means to; “Suggest improvements” says how to write a version or a
+        draft better. You can ask one follow-up, and clicking an issue’s quote marks the line it is about.
+        “Use as draft” puts the suggested rewrite into a draft, to edit before you use it.
+      </p>
+      <p>It only advises: nothing is written to the repository.</p>
+      {mode && <p>{ASSIST_ACCESS[mode]}</p>}
+    </>
+  )
+}
+
 function ShowMeLink({ demo, to, what }: { demo: RepoSummary; to: ShowMe; what: string }) {
   return (
     <Link
@@ -168,7 +218,7 @@ function ShowMeLink({ demo, to, what }: { demo: RepoSummary; to: ShowMe; what: s
       aria-label={`Show me: ${what}`}
       className="font-medium text-ink underline underline-offset-2 hover:text-ins-text"
     >
-      Show me{to.hl === 'uncertain' && ' “Show uncertain”'} →
+      Show me{to.label && ` “${to.label}”`} →
     </Link>
   )
 }

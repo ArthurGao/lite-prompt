@@ -129,17 +129,35 @@
  * the accent colour (the focus colour the selected rows already use); `hl-pulse` adds a glow
  * that pulses three times. Panes take the outline inside their edge, where no neighbour clips
  * it. Reduced motion: `hl-pulse` is never set, and the base rule stops any animation anyway.
+ *
+ * `data-flash` (lib/assist.ts `revealLine`) is the same outline on the line an assistant quote was
+ * found in, inside its edge (the text list clips anything outside it), plus a tint that fades out.
+ * The fade's 1.5 s matches `FLASH_MS`, when the attribute is removed. Reduced motion: the base rule
+ * stops the fade, so the outline alone shows, still.
  */
-.hl {
+.hl,
+[data-flash] {
   outline: 2px solid var(--focus);
   outline-offset: 2px;
 }
 nav.hl,
-section.hl {
+section.hl,
+[data-flash] {
   outline-offset: -2px;
 }
 .hl-pulse {
   animation: hl-pulse 0.9s ease-in-out 3;
+}
+[data-flash] {
+  animation: quote-flash 1.5s ease-out;
+}
+@keyframes quote-flash {
+  from {
+    box-shadow: inset 0 0 0 100vmax color-mix(in srgb, var(--focus) 16%, transparent);
+  }
+  to {
+    box-shadow: inset 0 0 0 100vmax transparent;
+  }
 }
 @keyframes hl-pulse {
   0%,

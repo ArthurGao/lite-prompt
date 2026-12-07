@@ -290,6 +290,7 @@ export function PromptsPane({
     [list.prompts, showUncertain, selectedId, needle],
   )
   const uncertainSpot = useSpot('uncertain')
+  const newDraftSpot = useSpot('newdraft')
   // `hl=code` points at the selected code prompt, else the first one listed
   const shownInCode = groups.flatMap((g) => (g.kind === 'code' ? g.prompts : []))
   const codeSpotId = (shownInCode.find((p) => p.id === selectedId) ?? shownInCode[0])?.id
@@ -304,7 +305,7 @@ export function PromptsPane({
           type="button"
           aria-expanded={creating}
           onClick={() => setCreating((open) => !open)}
-          className="rounded border border-rule-strong bg-raised px-1.5 py-px text-[11px] font-medium tracking-normal text-ink normal-case hover:bg-hover"
+          className={`rounded border border-rule-strong bg-raised px-1.5 py-px text-[11px] font-medium tracking-normal text-ink normal-case hover:bg-hover ${newDraftSpot}`}
         >
           New draft
         </button>

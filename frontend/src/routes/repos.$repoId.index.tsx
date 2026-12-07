@@ -27,6 +27,7 @@ import {
   prefersReducedMotion,
   spotParam,
   spotClass,
+  useSpot,
   useSpotlight,
 } from '@/lib/spotlight'
 
@@ -224,6 +225,7 @@ function VersionContent({
   const context = content.data?.code_context ?? null
   const text = useRef<HTMLDivElement>(null)
   const toDraft = useRewriteToDraft(repoId, at)
+  const editSpot = useSpot('edit')
   const showQuote = (quote: string): boolean => {
     return revealQuote(content.data ? textLines(content.data.text) : [], quote, (i) =>
       text.current?.querySelectorAll('li')[i],
@@ -242,7 +244,7 @@ function VersionContent({
               params={{ repoId }}
               search={{ at, path: id, base_rev: version.rev }}
               title="Edit as a draft kept only in this browser"
-              className="ml-auto rounded border border-rule-strong bg-raised px-2 py-0.5 font-medium text-ink hover:bg-hover"
+              className={`ml-auto rounded border border-rule-strong bg-raised px-2 py-0.5 font-medium text-ink hover:bg-hover ${editSpot}`}
             >
               Edit
             </Link>

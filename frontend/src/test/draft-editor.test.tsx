@@ -218,6 +218,21 @@ describe('Edit', () => {
     expect(stored()).toEqual(kept)
   })
 
+  it('focuses the text when Edit creates the draft, not when it reopens one', async () => {
+    mockApi(api().handler)
+    const first = renderApp(`/repos/${REPO_ID}?at=${SHA_NOW}&path=${PATH}&rev=${V2}`)
+    fireEvent.click(await screen.findByRole('link', { name: 'Edit' }))
+    await waitFor(() => expect(editor().value).toBe(V2_TEXT))
+    expect(document.activeElement).toBe(editor())
+    first.unmount()
+
+    // the draft now exists: Edit opens it as it is and leaves the focus on the page
+    renderApp(`/repos/${REPO_ID}?at=${SHA_NOW}&path=${PATH}&rev=${V2}`)
+    fireEvent.click(await screen.findByRole('link', { name: 'Edit' }))
+    await waitFor(() => expect(editor().value).toBe(V2_TEXT))
+    expect(document.activeElement).not.toBe(editor())
+  })
+
   it('offers no Edit once the working copy shown is deleted on disk (final review M2)', async () => {
     let list: VersionList = versions
     mockApi(api({ versions: () => list }).handler)
@@ -662,6 +677,25 @@ describe('New draft', () => {
     expect(draft?.base).toBeNull()
     const header = screen.getByRole('heading', { name: 'prompts/summary.txt' }).parentElement
     expect(header?.textContent).toBe('← Versionsprompts/summary.txtdraftnew prompt')
+  })
+
+  it('focuses the text of a draft just created, so typing goes straight in', async () => {
+    const { router } = await openForm()
+    fireEvent.change(screen.getByRole('textbox', { name: 'New prompt path' }), {
+      target: { value: 'prompts/summary.txt' },
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Create' }))
+    await waitFor(() => expect(router.state.location.pathname).toBe(`/repos/${REPO_ID}/draft`))
+    await waitFor(() => expect(document.activeElement).toBe(editor()))
+  })
+
+  it('leaves the focus alone when it reopens a new-prompt draft kept earlier', async () => {
+    const at = '2026-12-07T10:00:00Z'
+    saveDraft(newDraftKey(repo, 'prompts/summary.txt'), { text: 'Kept.\n', base: null, created: at, updated: at })
+    mockApi(api().handler)
+    renderApp(`/repos/${REPO_ID}/draft?at=${SHA_NOW}&new=prompts%2Fsummary.txt`)
+    await waitFor(() => expect(editor().value).toBe('Kept.\n'))
+    expect(document.activeElement).toBe(document.body)
   })
 
   it('refuses a bad path in the URL too, creating nothing', async () => {

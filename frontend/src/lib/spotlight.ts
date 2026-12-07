@@ -8,7 +8,7 @@ import type { Version } from '@/client/types.gen'
  * L / R buttons the same way, pulses only. With reduced motion nothing pulses.
  */
 
-export const SPOTS = ['prompts', 'code', 'versions', 'lr', 'compare', 'uncertain'] as const
+export const SPOTS = ['prompts', 'code', 'versions', 'lr', 'compare', 'uncertain', 'edit', 'newdraft', 'assist'] as const
 export type Spot = (typeof SPOTS)[number]
 
 /** Reads `hl` from the URL; anything else is no highlight. */

@@ -1145,14 +1145,20 @@ to the repo page. The repo page is unchanged.
 
 ### 19.6 Guide and highlights (2026-12-07, owner request)
 
-A "How to use" page (`#/guide`, linked from the header): five short steps (open a repo, the prompts pane and its
-labels, versions, compare with L / R, keys), each with "Show me" — it opens the first listed repo on a prompt with at
-least two versions and a highlight request `hl=prompts|code|versions|lr|compare|uncertain`; the named control gets
-an outline that pulses three times (none with reduced motion) and stays until the next click or key (for `lr`, the
-first click moves it on to Compare). A first-visit strip in the versions pane ("New here? Press L on one version and
-R on another, then Compare") flashes the two newest versions' L / R once; dismissed for good through localStorage.
-Frontend only; 23 tests and one e2e (built by a subagent, 22 mutations caught; Codex: one finding rejected with a
-test showing prompt links drop `hl`).
+A "How to use" page (`#/guide`, linked from the header): seven short steps — (1) open a repo, (2) the prompts pane
+and its labels, (3) versions, (4) compare with L / R, (5) edit a prompt as a draft (Edit / New draft, only in this
+browser and never in git, the Draft row's L / R, Copy, Download, Download patch for `git apply`), (6) ask the
+assistant (the Assistant tab on a compare, a version or a draft, Review this change / Suggest improvements, one
+follow-up, Use as draft, advice only; the access code and Forget code when the viewer needs one, "no code" in local
+mode, "no assistant switched on" without one), (7) keys, last as the reference. Each has "Show me" — it opens the
+first listed repo on a prompt with at least two versions and a highlight request
+`hl=prompts|code|versions|lr|compare|uncertain|edit|newdraft|assist` (`assist` only when `/api/info` has an
+assistant; it outlines the tab, or the panel when it is already open); the named control gets an outline that pulses
+three times (none with reduced motion) and stays until the next click or key (for `lr`, the first click moves it on
+to Compare). A first-visit strip in the versions pane ("New here? Press L on one version and R on another, then
+Compare") flashes the two newest versions' L / R once; dismissed for good through localStorage. Frontend only; 23
+tests and one e2e (built by a subagent, 22 mutations caught; Codex: one finding rejected with a test showing prompt
+links drop `hl`); steps 5–6 added 2026-12-08 with their own tests and e2e.
 
 ## 20. Prompt assistant (P9; owner decisions 2026-12-07)
 
@@ -1322,8 +1328,9 @@ follow-up may send back (§21.6; final review M1). A follow-up uses `text()`, ca
 - First use in served mode: a code field ("Assistant code"), checked with `/api/assist/check`; the page keeps the code
   in `localStorage` (a demo convenience; "Forget code" clears it) and shows "<name> · N left today".
 - The answer: verdict chip, summary, issues (severity, the quote in mono — on the compare page and the content view
-  clicking it scrolls the diff or text to the first line containing it, if any; on the draft editor it is shown as
-  text), suggestions, and the rewrite in a mono block with Copy. Plain text only. Then
+  clicking it scrolls the diff or text to the first line containing it, if any, and marks that line for 1.5 s — the
+  accent outline and a fading tint, the outline alone with reduced motion — so a line already on screen still shows;
+  on the draft editor it is shown as text), suggestions, and the rewrite in a mono block with Copy. Plain text only. Then
   "cached", "input shortened: …" and the model id in small print.
 - Under it, one input "Ask a follow-up…"; after its answer the input closes ("Press the button again to start
   over"). Loading shows a spinner and "Asking the model… up to a minute".
@@ -1442,7 +1449,8 @@ A side in a draft request is either a known version `{path, rev}` (allow-listed 
 
 - Content view: **Edit** (opens the draft, creating it from the version shown). Prompts pane: **New draft**, and
   prompts with a draft carry a "draft" chip; new-prompt drafts list under "Drafts".
-- Editor: mono textarea with line numbers, the "only in this browser" banner, live footer (≈ tokens, variables added /
+- Editor: mono textarea with line numbers (focused when the editor has just created the draft — New draft, the
+  first Edit — not when it reopens one), the "only in this browser" banner, live footer (≈ tokens, variables added /
   removed against the base), and Compare with base, Copy, Download, Download patch, Discard (in-app dialog, never
   `window.confirm`).
 - Compare URLs name a draft side as `rev=DRAFT`; the page fills in the text from storage. A compare link opened

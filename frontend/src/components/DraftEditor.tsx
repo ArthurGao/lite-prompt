@@ -287,6 +287,9 @@ export function DraftEditor({
             onScroll={(e) => {
               if (gutter.current) gutter.current.scrollTop = e.currentTarget.scrollTop
             }}
+            // a draft made just now (New draft, the first Edit) is there to be typed in; a draft
+            // reopened (reload, back, the Drafts list) leaves the focus where the page puts it
+            autoFocus={create}
             wrap="off"
             spellCheck={false}
             className="mono min-w-0 flex-1 resize-none bg-raised px-2.5 py-2 leading-[18px] whitespace-pre text-ink outline-none"

@@ -1,7 +1,7 @@
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { AppInfo, AssistAnswer, AssistResult } from '@/client/types.gen'
-import { CODE_KEY, findQuote, forgetCode, quoteNeedle, readCode, saveCode } from '@/lib/assist'
+import { CODE_KEY, FLASH_MS, findQuote, forgetCode, quoteNeedle, readCode, saveCode } from '@/lib/assist'
 import {
   PATH,
   REPO_ID,
@@ -368,6 +368,34 @@ describe('assistant panel', () => {
     expect(within(second!).getByText('not found in the text')).toBeInTheDocument()
   })
 
+  it('a quote click marks the found diff line for FLASH_MS; a second click starts the time again', async () => {
+    mockApi(assistApi().handler)
+    renderApp(compareUrl)
+    const panel = await openPanel()
+    await within(panel).findByText('local · 99 left today')
+    fireEvent.click(within(panel).getByRole('button', { name: 'Review this change' }))
+    await within(panel).findByText(RESULT.summary)
+    const quote = within(panel).getByRole('button', { name: /Cite every claim; once\./ })
+
+    vi.useFakeTimers()
+    try {
+      fireEvent.click(quote)
+      const line = scrolled.mock.calls[0]![0] as Element
+      expect(line).toHaveAttribute('data-line', 'insert::2')
+      // only the line found is marked
+      expect([...document.querySelectorAll('[data-flash]')]).toEqual([line])
+      vi.advanceTimersByTime(FLASH_MS / 2)
+      fireEvent.click(quote) // starts the time over: the first one would have ended halfway below
+      vi.advanceTimersByTime(FLASH_MS - 1)
+      expect(line).toHaveAttribute('data-flash')
+      vi.advanceTimersByTime(1)
+      expect(line).not.toHaveAttribute('data-flash')
+      expect(document.querySelectorAll('[data-flash]')).toHaveLength(0)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('the footer says cached, what input was shortened, and the model', async () => {
     mockApi(assistApi({ ask: () => ({ body: answer({ cached: true, truncated: ['right'] }) }) }).handler)
     renderApp(compareUrl)
@@ -473,6 +501,38 @@ describe('assistant panel', () => {
     expect(scrolled).toHaveBeenCalledTimes(1)
     expect(scrolled.mock.calls[0]![0]).toHaveTextContent('{{ question }}')
     expect((scrolled.mock.calls[0]![0] as Element).tagName).toBe('LI')
+  })
+
+  it('content view: the text line a quote finds is marked for FLASH_MS', async () => {
+    mockApi(
+      assistApi({
+        ask: () => ({
+          body: answer({
+            task: 'improve',
+            result: { ...RESULT, verdict: null, issues: [{ ...RESULT.issues![0]!, quote: '{{ question }}' }] },
+          }),
+        }),
+      }).handler,
+    )
+    renderApp(contentUrl)
+    const panel = await openPanel()
+    await within(panel).findByText('local · 99 left today')
+    fireEvent.click(within(panel).getByRole('button', { name: 'Suggest improvements' }))
+    await within(panel).findByText(RESULT.summary)
+    const text = await screen.findByRole('list', { name: `Text of ${PATH}` })
+
+    vi.useFakeTimers()
+    try {
+      fireEvent.click(within(panel).getByRole('button', { name: /\{\{ question \}\}/ }))
+      const marked = [...text.querySelectorAll('[data-flash]')]
+      expect(marked).toHaveLength(1)
+      expect(marked[0]!.tagName).toBe('LI')
+      expect(marked[0]).toHaveTextContent('{{ question }}')
+      vi.advanceTimersByTime(FLASH_MS)
+      expect(document.querySelectorAll('[data-flash]')).toHaveLength(0)
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('a code refused while asking is forgotten, and the field comes back', async () => {

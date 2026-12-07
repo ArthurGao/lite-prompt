@@ -1,4 +1,4 @@
-import { fireEvent, screen, waitFor, within } from '@testing-library/react'
+import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { HINT_KEY } from '@/lib/hint'
 import {
@@ -9,6 +9,7 @@ import {
   SHA_NOW,
   codeContent,
   codeVersions,
+  assistInfo,
   content,
   mixedPrompts,
   repo,
@@ -123,6 +124,46 @@ describe('highlight requests (hl)', () => {
     await versionsList()
     expect(screen.getByRole('region', { name: 'Versions' })).toHaveClass('hl')
     expect(document.querySelectorAll('.hl')).toHaveLength(1)
+  })
+
+  it('hl=edit outlines the Edit link; hl=newdraft the New draft button', async () => {
+    mockApi(api)
+    const first = renderApp(page(`path=${encodeURIComponent(PATH)}&hl=edit`))
+    const edit = await screen.findByRole('link', { name: 'Edit' })
+    expect(edit).toHaveClass('hl')
+    expect(highlighted()).toEqual(['Edit'])
+    first.unmount()
+
+    renderApp(page('hl=newdraft'))
+    await versionsList()
+    expect(screen.getByRole('button', { name: 'New draft' })).toHaveClass('hl')
+    expect(highlighted()).toEqual(['New draft'])
+  })
+
+  it('hl=assist outlines the Assistant tab beside the text', async () => {
+    const info = assistInfo(false)
+    mockApi((url) => (url.pathname === '/api/info' ? { body: info } : api(url)))
+    renderApp(page(`path=${encodeURIComponent(PATH)}&hl=assist`))
+    const tab = await screen.findByRole('button', { name: 'Assistant' })
+    expect(tab).toHaveClass('hl')
+    expect(highlighted()).toEqual(['Assistant'])
+  })
+
+  it('hl=assist outlines the open panel when the tab is already open', async () => {
+    const info = assistInfo(false)
+    mockApi((url) => (url.pathname === '/api/info' ? { body: info } : api(url)))
+    const { router } = renderApp(page(`path=${encodeURIComponent(PATH)}`))
+    fireEvent.click(await screen.findByRole('button', { name: 'Assistant' }))
+    const panel = screen.getByRole('complementary', { name: 'Assistant' })
+    await act(() =>
+      router.navigate({
+        to: '/repos/$repoId',
+        params: { repoId: REPO_ID },
+        search: { at: SHA_NOW, path: PATH, hl: 'assist' },
+      }),
+    )
+    expect(panel).toHaveClass('hl')
+    expect(highlighted()).toEqual(['Assistant'])
   })
 
   it('clears after a click anywhere, and after a key press', async () => {

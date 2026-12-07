@@ -380,6 +380,14 @@ export const servedInfo: AppInfo = {
   assist: null,
 }
 
+/** A viewer with the assistant: served mode asks for a code, local mode does not. */
+export function assistInfo(needsCode: boolean): AppInfo {
+  return {
+    ...(needsCode ? servedInfo : localInfo),
+    assist: { needs_code: needsCode, limits: { calls_per_code_per_day: 30, calls_per_day: 100 } },
+  }
+}
+
 export const closedInfo: AppInfo = {
   mode: 'served',
   can_open: false,

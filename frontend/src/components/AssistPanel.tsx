@@ -16,6 +16,7 @@ import type { UseAsDraft } from '@/lib/draftBase'
 import type { UseAsDraftResult } from '@/lib/drafts'
 import { errorCode, errorMessage } from '@/lib/errors'
 import { infoQuery } from '@/lib/queries'
+import { useSpot } from '@/lib/spotlight'
 import { ConfirmDialog } from './Dialog'
 
 /** What the assistant reads: a known version, or a draft's text under its path label (design §21.3). */
@@ -99,6 +100,9 @@ function Assistant({ assist, ...props }: AssistPanelProps & { assist: AssistInfo
     },
   })
   const ready = !needsCode || (code !== null && check.isSuccess)
+  // the guide's "Show me" (hl=assist) on a version's text: the tab while closed, the panel once
+  // open; the compare and draft pages have no spot
+  const spot = useSpot('assist')
 
   const openPanel = () => {
     setOpen(true)
@@ -136,7 +140,7 @@ function Assistant({ assist, ...props }: AssistPanelProps & { assist: AssistInfo
           type="button"
           aria-expanded={false}
           onClick={openPanel}
-          className="self-end rounded border border-rule-strong bg-raised px-2 py-1 text-ink-2 hover:bg-hover hover:text-ink lg:sticky lg:top-3 lg:self-start lg:px-1 lg:py-3 lg:[writing-mode:vertical-rl]"
+          className={`self-end rounded border border-rule-strong bg-raised px-2 py-1 text-ink-2 hover:bg-hover hover:text-ink lg:sticky lg:top-3 lg:self-start lg:px-1 lg:py-3 lg:[writing-mode:vertical-rl] ${spot}`}
         >
           Assistant
         </button>
@@ -144,7 +148,7 @@ function Assistant({ assist, ...props }: AssistPanelProps & { assist: AssistInfo
       <aside
         aria-label="Assistant"
         hidden={!open}
-        className="flex flex-col gap-2.5 rounded-md border border-rule bg-surface p-3 lg:sticky lg:top-3 lg:max-h-[calc(100dvh-7rem)] lg:w-[22rem] lg:flex-none lg:overflow-y-auto"
+        className={`flex flex-col gap-2.5 rounded-md border border-rule bg-surface p-3 lg:sticky lg:top-3 lg:max-h-[calc(100dvh-7rem)] lg:w-[22rem] lg:flex-none lg:overflow-y-auto ${open ? spot : ''}`}
       >
         <div className="flex items-center justify-between gap-2">
           <h2 className="m-0 text-[11px] font-semibold tracking-wider text-muted uppercase">Assistant</h2>
