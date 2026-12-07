@@ -31,7 +31,7 @@ from pathlib import Path
 from lite_prompt import github
 from lite_prompt.contracts import OpenLimits, RepoDetail
 from lite_prompt.deploy_config import OpenConfig
-from lite_prompt.errors import Busy, NotFound, RateLimited, SourceError
+from lite_prompt.errors import Busy, LitePromptError, NotFound, RateLimited, SourceError
 from lite_prompt.github import MB
 from lite_prompt.sources import Repos, repo_id_for
 
@@ -46,7 +46,7 @@ BUSY = "another repository is being cloned; try again shortly"
 
 class RateLimiter:
     """At most `limit` hits per key in any `window` seconds (a sliding window). `message`: what
-    a refused hit says (RateLimited, 429)."""
+    a refused hit says, as `error` (RateLimited, 429, unless the caller names another)."""
 
     def __init__(
         self,
@@ -55,11 +55,13 @@ class RateLimiter:
         *,
         message: str,
         clock: Callable[[], float] = time.time,
+        error: Callable[[str], LitePromptError] = RateLimited,
     ) -> None:
         self.limit = limit
         self.window = window
         self.message = message
         self.clock = clock
+        self.error = error
         self._hits: dict[str, deque[float]] = {}
         self._lock = threading.Lock()
 
@@ -79,8 +81,15 @@ class RateLimiter:
             while hits and hits[0] <= now - self.window:
                 hits.popleft()
             if len(hits) >= self.limit:
-                raise RateLimited(self.message)
+                raise self.error(self.message)
             hits.append(now)
+
+    def full(self, key: str) -> bool:
+        """Whether `key` is at the limit now, i.e. its next hit would be refused; counts nothing."""
+        now = self.clock()
+        with self._lock:
+            hits = self._hits.get(key)
+            return hits is not None and sum(t > now - self.window for t in hits) >= self.limit
 
 
 class Visitors:

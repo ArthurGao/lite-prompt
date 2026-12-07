@@ -38,6 +38,8 @@ def test_operation_ids() -> None:
         "draftDiff",  # P9 (design §21.3)
         "draftAnalyze",
         "draftPatch",
+        "checkAssistCode",  # P9 (design §20.4)
+        "askAssistant",
     }
 
 

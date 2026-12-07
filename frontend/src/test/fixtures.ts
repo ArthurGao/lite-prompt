@@ -369,6 +369,7 @@ export const localInfo: AppInfo = {
   can_open: true,
   open_kinds: ['github', 'local'],
   limits: null,
+  assist: null,
 }
 
 export const servedInfo: AppInfo = {
@@ -376,9 +377,16 @@ export const servedInfo: AppInfo = {
   can_open: true,
   open_kinds: ['github'],
   limits: { clone_timeout_s: 120, max_clone_mb: 300, max_repos: 20, opens_per_ip_per_hour: 10 },
+  assist: null,
 }
 
-export const closedInfo: AppInfo = { mode: 'served', can_open: false, open_kinds: ['github'], limits: null }
+export const closedInfo: AppInfo = {
+  mode: 'served',
+  can_open: false,
+  open_kinds: ['github'],
+  limits: null,
+  assist: null,
+}
 
 export const VISITOR_ID = 'feedc0ffee123456'
 export const VISITOR_SHA = '7777777aaaabbbbccccddddeeeeffff000011112'

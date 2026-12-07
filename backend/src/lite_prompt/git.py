@@ -41,10 +41,14 @@ LOCAL_ENV_VARS = frozenset(
     GIT_INDEX_FILE GIT_NO_REPLACE_OBJECTS GIT_REPLACE_REF_BASE GIT_PREFIX GIT_SHALLOW_FILE
     GIT_COMMON_DIR""".split()
 )
-# lite-prompt's own secrets never reach a git call by inheritance: a local repo's configured
-# programs (clean filters git runs on reads) would see them. A GitHub cache clone's calls get the
-# token back explicitly (`Git(env=...)`, github.py).
-SECRET_ENV_VARS = frozenset({"LITE_PROMPT_GITHUB_TOKEN", "LITE_PROMPT_PROXY_SECRET"})
+# lite-prompt's own variables never reach a git call by inheritance: a local repo's configured
+# programs (clean filters git runs on reads) would see its secrets (GitHub token, proxy secret,
+# the assistant's codes, which must be named LITE_PROMPT_*). Git needs none of them; a GitHub
+# cache clone's calls get the token back explicitly (`Git(env=...)`, github.py). Nor do the
+# model keys, under whatever names the deploy config gives them: the start names those
+# (`hide_from_git`).
+OWN_ENV_PREFIX = "LITE_PROMPT_"
+_HIDDEN: frozenset[str] = frozenset()
 MIN_VERSION = (2, 40)
 ABSENT = 1  # the exit code of `rev-parse --verify -q`, `symbolic-ref -q`, `show-ref --verify -q`
 FULL_SHA = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")  # sha-1 or sha-256 object names
@@ -187,13 +191,21 @@ def parse_status(raw: str) -> dict[str, WorktreeState]:
     return states
 
 
+def hide_from_git(names: Iterable[str]) -> None:
+    """Keep the variables `names` from every git call from now on: the model keys a deploy
+    config names (design §20.3). The start calls it before any git call."""
+    global _HIDDEN
+    _HIDDEN = _HIDDEN | frozenset(names)
+
+
 def git_environment() -> dict[str, str]:
     """The environment every git call runs in (design §8.6)."""
     kept = {
         k: v
         for k, v in os.environ.items()
         if k not in LOCAL_ENV_VARS
-        and k not in SECRET_ENV_VARS
+        and k not in _HIDDEN
+        and not k.startswith(OWN_ENV_PREFIX)
         and not k.startswith(("GIT_CONFIG_KEY_", "GIT_CONFIG_VALUE_"))
     }
     return kept | GIT_ENV
@@ -613,7 +625,12 @@ def ensure_git(executable: str = "git", *, timeout: float = 10.0) -> tuple[int, 
     """The installed git's (major, minor); GitMissing when absent, hung or older than 2.40."""
     try:
         out = subprocess.run(
-            [executable, "--version"], capture_output=True, text=True, timeout=timeout, check=False
+            [executable, "--version"],
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            check=False,
+            env=git_environment(),  # as every git call: no secret by inheritance
         ).stdout
     except (FileNotFoundError, PermissionError) as exc:
         raise GitMissing(f"git executable not found: {executable}") from exc

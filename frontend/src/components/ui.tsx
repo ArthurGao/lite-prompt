@@ -2,11 +2,15 @@ import type { ReactNode } from 'react'
 import type { Mark } from '@/client/types.gen'
 import { errorMessage } from '@/lib/errors'
 
-const NOTICE_TONES = {
+/** The colour sets shared by banners and chips: good (insertion green), warn, error, info. */
+export const TONES = {
+  good: 'border-ins-mark/40 bg-ins-line text-ins-text',
   warn: 'border-warn-mark/40 bg-warn-wash text-warn-text',
   info: 'border-rule bg-raised text-ink-2',
   error: 'border-del-mark/40 bg-del-line text-del-text',
 } as const
+
+const NOTICE_TONES = { warn: TONES.warn, info: TONES.info, error: TONES.error } as const
 
 /** The app's button look, for buttons and for links that act as one. */
 export const BUTTON =

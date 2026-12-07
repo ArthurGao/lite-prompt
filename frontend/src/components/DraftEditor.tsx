@@ -3,6 +3,7 @@ import { Link } from '@tanstack/react-router'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { type DraftBaseState, describeBase, useDraftBase } from '@/lib/draftBase'
 import { DRAFT, type Draft, MAX_DRAFT_CHARS, discardDraft, saveDraft, withBaseNewlines } from '@/lib/drafts'
+import { useCopy } from '@/lib/copy'
 import { errorMessage } from '@/lib/errors'
 import { spacedCount } from '@/lib/format'
 import { draftAnalyzeQuery, draftDiffQuery, draftPatchMutation } from '@/lib/queries'
@@ -141,7 +142,7 @@ export function DraftEditor({
   const [text, setText] = useState(initial.text)
   const [problem, setProblem] = useState<Problem | null>(null)
   const [confirming, setConfirming] = useState(false)
-  const [copied, setCopied] = useState<'done' | 'failed' | null>(null)
+  const { copied, copy } = useCopy()
   const gutter = useRef<HTMLPreElement>(null)
   const { base, created } = initial
 
@@ -179,15 +180,6 @@ export function DraftEditor({
   const lines = useMemo(() => lineCount(text), [text])
   const numbers = useMemo(() => Array.from({ length: lines }, (_, i) => i + 1).join('\n'), [lines])
 
-  const copy = async () => {
-    try {
-      await navigator.clipboard.writeText(text)
-      setCopied('done')
-    } catch {
-      setCopied('failed')
-    }
-  }
-
   return (
     <div className="flex flex-col gap-2.5">
       <Notice tone="warn">
@@ -214,7 +206,7 @@ export function DraftEditor({
             Compare with base
           </Link>
         )}
-        <button type="button" onClick={() => void copy()} className={BUTTON}>
+        <button type="button" onClick={() => void copy(text)} className={BUTTON}>
           Copy
         </button>
         <button
@@ -254,7 +246,7 @@ export function DraftEditor({
       </div>
       {copied && (
         <p role="status" className="m-0 text-ink-2">
-          {copied === 'done' ? 'Copied' : 'Cannot copy here: select the text and copy it'}
+          {copied}
         </p>
       )}
       {problem && <Notice tone="error">{problemText(problem)}</Notice>}

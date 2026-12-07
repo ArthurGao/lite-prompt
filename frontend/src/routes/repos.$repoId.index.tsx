@@ -1,14 +1,17 @@
 import { useQuery } from '@tanstack/react-query'
 import { Link, createFileRoute, useNavigate } from '@tanstack/react-router'
+import { useRef } from 'react'
 import type { PromptSummary, Version } from '@/client/types.gen'
+import { AssistPanel } from '@/components/AssistPanel'
 import { CodeAround, ConfidenceChip, DetectedLabel, LanguageBadge, ReasonChips } from '@/components/CodePrompt'
-import { ContentError, PromptText } from '@/components/PromptText'
+import { ContentError, PromptText, textLines } from '@/components/PromptText'
 import { PromptsPane } from '@/components/PromptsPane'
 import { TokenEstimate } from '@/components/TokenEstimate'
 import { VariableChips } from '@/components/VariableChips'
 import { type Side, VersionsPane } from '@/components/VersionsPane'
 import { FirstVisitHint } from '@/components/FirstVisitHint'
 import { LoadError, Loading, MarkChip, WorktreeBadge } from '@/components/ui'
+import { revealQuote } from '@/lib/assist'
 import { pickSide } from '@/lib/drafts'
 import { versionLabel, versionSha } from '@/lib/format'
 import { useFirstVisitHint } from '@/lib/hint'
@@ -190,6 +193,10 @@ function CodePlace({ prompt, path, line }: { prompt: PromptSummary; path: string
   )
 }
 
+/**
+ * One version: its text, tokens and variables, and the assistant's "Suggest improvements" beside it
+ * (design §20.7); an answer's quote is looked for in the text's lines.
+ */
 function VersionContent({
   repoId,
   at,
@@ -213,70 +220,89 @@ function VersionContent({
   const code = prompt !== undefined && isCode(prompt) ? prompt : undefined
   const title = code ? fullSymbol(code) : id
   const context = content.data?.code_context ?? null
+  const text = useRef<HTMLDivElement>(null)
+  const showQuote = (quote: string): boolean => {
+    return revealQuote(content.data ? textLines(content.data.text) : [], quote, (i) =>
+      text.current?.querySelectorAll('li')[i],
+    )
+  }
   return (
-    <div className="flex flex-col gap-2.5">
-      <div className="flex flex-wrap items-center gap-2.5">
-        <h1 className="mono m-0 text-[15px] font-semibold break-all">{title}</h1>
-        {version?.kind === 'worktree' && <WorktreeBadge />}
-        {version?.kind === 'deleted' && <WorktreeBadge>deleted in working copy</WorktreeBadge>}
-        {version !== undefined && content.isSuccess && (
-          <Link
-            to="/repos/$repoId/draft"
-            params={{ repoId }}
-            search={{ at, path: id, base_rev: version.rev }}
-            title="Edit as a draft kept only in this browser"
-            className="ml-auto rounded border border-rule-strong bg-raised px-2 py-0.5 font-medium text-ink hover:bg-hover"
-          >
-            Edit
-          </Link>
+    <div className="flex flex-col gap-3 lg:flex-row lg:items-start">
+      <div className="flex min-w-0 flex-1 flex-col gap-2.5">
+        <div className="flex flex-wrap items-center gap-2.5">
+          <h1 className="mono m-0 text-[15px] font-semibold break-all">{title}</h1>
+          {version?.kind === 'worktree' && <WorktreeBadge />}
+          {version?.kind === 'deleted' && <WorktreeBadge>deleted in working copy</WorktreeBadge>}
+          {version !== undefined && content.isSuccess && (
+            <Link
+              to="/repos/$repoId/draft"
+              params={{ repoId }}
+              search={{ at, path: id, base_rev: version.rev }}
+              title="Edit as a draft kept only in this browser"
+              className="ml-auto rounded border border-rule-strong bg-raised px-2 py-0.5 font-medium text-ink hover:bg-hover"
+            >
+              Edit
+            </Link>
+          )}
+        </div>
+        {code && (
+          <CodePlace
+            prompt={code}
+            path={version?.path ?? code.path}
+            line={context?.string_first ?? code.line ?? null}
+          />
         )}
-      </div>
-      {code && (
-        <CodePlace
-          prompt={code}
-          path={version?.path ?? code.path}
-          line={context?.string_first ?? code.line ?? null}
-        />
-      )}
-      {version === undefined ? (
-        <p role="alert" className="text-del-text">
-          {rev ? `Version ${rev} is not in this prompt’s history at this snapshot.` : 'This prompt has no versions.'}
-        </p>
-      ) : (
-        <>
-          <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-ink-2">
-            <span className="mono">
-              {versionLabel(version)} · {versionSha(version)}
-            </span>
-            {version.author && <span>{version.author}</span>}
-            {version.date && <time dateTime={version.date}>{version.date.slice(0, 10)}</time>}
-            {version.marks.map((mark) => (
-              <MarkChip key={mark.tag} mark={mark} versionLabel={versionLabel(version)} />
-            ))}
-            <span className="text-rule-strong">|</span>
-            <TokenEstimate tokens={content.data?.tokens ?? version.tokens} />
-            {content.data?.variables && (
+        {version === undefined ? (
+          <p role="alert" className="text-del-text">
+            {rev ? `Version ${rev} is not in this prompt’s history at this snapshot.` : 'This prompt has no versions.'}
+          </p>
+        ) : (
+          <>
+            <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-ink-2">
+              <span className="mono">
+                {versionLabel(version)} · {versionSha(version)}
+              </span>
+              {version.author && <span>{version.author}</span>}
+              {version.date && <time dateTime={version.date}>{version.date.slice(0, 10)}</time>}
+              {version.marks.map((mark) => (
+                <MarkChip key={mark.tag} mark={mark} versionLabel={versionLabel(version)} />
+              ))}
+              <span className="text-rule-strong">|</span>
+              <TokenEstimate tokens={content.data?.tokens ?? version.tokens} />
+              {content.data?.variables && (
+                <>
+                  <span className="text-rule-strong">|</span>
+                  <VariableChips variables={content.data.variables} />
+                </>
+              )}
+            </div>
+            {version.kind === 'deleted' ? (
+              <p className="text-ink-2">This prompt is deleted in the working copy.</p>
+            ) : content.isPending ? (
+              <p className="text-muted">Loading the text…</p>
+            ) : content.isError ? (
+              <ContentError error={content.error} />
+            ) : (
               <>
-                <span className="text-rule-strong">|</span>
-                <VariableChips variables={content.data.variables} />
+                <div ref={text}>
+                  <PromptText content={content.data} label={title} markPlaceholders={code !== undefined} />
+                </div>
+                {context && <CodeAround context={context} />}
               </>
             )}
-          </div>
-          {version.kind === 'deleted' ? (
-            <p className="text-ink-2">This prompt is deleted in the working copy.</p>
-          ) : content.isPending ? (
-            <p className="text-muted">Loading the text…</p>
-          ) : content.isError ? (
-            <ContentError error={content.error} />
-          ) : (
-            <>
-              <PromptText content={content.data} label={title} markPlaceholders={code !== undefined} />
-              {context && <CodeAround context={context} />}
-            </>
-          )}
-        </>
+          </>
+        )}
+        <p className="text-[11px] text-muted">J / K next / previous version · L / R pick the compare sides</p>
+      </div>
+      {readable && (
+        <AssistPanel
+          task="improve"
+          repoId={repoId}
+          at={at}
+          target={{ path: id, rev: version.rev }}
+          onQuote={showQuote}
+        />
       )}
-      <p className="text-[11px] text-muted">J / K next / previous version · L / R pick the compare sides</p>
     </div>
   )
 }

@@ -20,7 +20,8 @@ import os
 import queue
 import tempfile
 import threading
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
 from functools import partial
@@ -46,6 +47,10 @@ MAX_LINE = 240  # characters kept of one code line (minified code)
 MAX_REASON = 300  # characters kept of the model's reason
 DEFAULT_MAX_CALLS_PER_DAY = 200
 BUDGET_FILE = "budget.json"
+REVIEW_SPENT = (
+    "model review: the daily budget of %d calls is spent; candidates stay uncertain until "
+    "tomorrow (UTC)"
+)
 KEYS_CACHED = 4096  # store keys a reviewer remembers (one per uncertain candidate seen)
 
 SYSTEM_PROMPT = """\
@@ -110,10 +115,14 @@ def context_of(source: str, first: int, last: int) -> str:
     CONTEXT_ABOVE lines before it, its first line (and its last, with a marker for the lines
     between), up to CONTEXT_BELOW lines after it; each line cut at MAX_LINE characters. No line
     numbers, so code that only moves keeps its stored verdict."""
-    lines = source_lines(source)
+    return context_lines(source_lines(source), first, last)
+
+
+def context_lines(lines: Sequence[str], first: int, last: int) -> str:
+    """`context_of` on a source already split into its lines (`source_lines`)."""
     first = max(1, min(first, len(lines)))
     last = max(first, min(last, len(lines)))
-    shown = lines[max(0, first - 1 - CONTEXT_ABOVE) : first]
+    shown = list(lines[max(0, first - 1 - CONTEXT_ABOVE) : first])
     if last > first:
         if last > first + 1:
             shown.append(f"... ({last - first - 1} more lines of the string) ...")
@@ -140,11 +149,17 @@ def messages(item: ReviewItem) -> list["Message"]:
     ]
 
 
+def digest(fields: Sequence[str]) -> str:
+    """sha256 hex of `fields` JSON-encoded, so no two different lists share a digest: the key of
+    a stored verdict here and of a stored answer (`assist.answer_id`). Changing these bytes
+    changes every stored key."""
+    return hashlib.sha256(json.dumps(list(fields), ensure_ascii=False).encode()).hexdigest()
+
+
 def review_key(item: ReviewItem, model_id: str) -> str:
-    """The store key: sha256 of the (capped) text, the context, the prompt version and the
-    model, JSON-encoded so no two different tuples share a key."""
-    fields = [item.text, item.context, REVIEW_PROMPT_VERSION, model_id]
-    return hashlib.sha256(json.dumps(fields, ensure_ascii=False).encode()).hexdigest()
+    """The store key: the digest of the (capped) text, the context, the prompt version and the
+    model."""
+    return digest([item.text, item.context, REVIEW_PROMPT_VERSION, model_id])
 
 
 def _key_of(item: ReviewItem, *, model_id: str) -> str:
@@ -202,10 +217,14 @@ class DailyBudget:
     (or a crash mid-call) never gives a day more calls than its limit; it is re-read under a
     file lock each time, so processes sharing the cache dir share the limit too."""
 
-    def __init__(self, path: Path, limit: int, clock: Clock = _utc_now) -> None:
+    def __init__(
+        self, path: Path, limit: int, clock: Clock = _utc_now, *, spent: str = REVIEW_SPENT
+    ) -> None:
+        """`spent`: the warning logged once a day when the limit is reached (`%d`: the limit)."""
         self.path = path
         self.limit = limit
         self._clock = clock
+        self._spent = spent
         self._lock = threading.Lock()
         self._warned: date | None = None
 
@@ -219,27 +238,44 @@ class DailyBudget:
         except (OSError, ValueError, KeyError, TypeError):
             return None, 0
 
-    def take(self) -> bool:
-        """Count one call and say yes, or say no when today's calls reached the limit."""
+    @contextmanager
+    def _locked(self) -> Iterator[tuple[date, int]]:
+        """Today and today's count, under the thread lock and the file lock."""
         self.path.parent.mkdir(parents=True, exist_ok=True)
         lock_path = self.path.with_name(self.path.name + ".lock")
         with self._lock, open(lock_path, "a") as lock_file:
             fcntl.flock(lock_file, fcntl.LOCK_EX)  # released when the file closes
             today = self._today()
             day, calls = self._load()
-            if day != today:
-                calls = 0
+            yield today, calls if day == today else 0
+
+    def take(self) -> bool:
+        """Count one call and say yes, or say no when today's calls reached the limit."""
+        return self.take_day() is not None
+
+    def take_day(self) -> date | None:
+        """Count one call and return the UTC date it was counted on (what `refund` takes), or
+        None when today's calls reached the limit."""
+        with self._locked() as (today, calls):
             if calls >= self.limit:
                 if self._warned != today:
                     self._warned = today
-                    log.warning(
-                        "model review: the daily budget of %d calls is spent; candidates stay "
-                        "uncertain until tomorrow (UTC)",
-                        self.limit,
-                    )
-                return False
+                    log.warning(self._spent, self.limit)
+                return None
             _write_atomic(self.path, {"date": today.isoformat(), "calls": calls + 1})
-            return True
+            return today
+
+    def refund(self, day: date) -> None:
+        """Give back one call `take_day` counted on `day` (a call that was not made, or not billed).
+        A call counted before 00:00 UTC is never given to the new day."""
+        with self._locked() as (today, calls):
+            if day == today and calls > 0:
+                _write_atomic(self.path, {"date": today.isoformat(), "calls": calls - 1})
+
+    def remaining(self) -> int:
+        """Calls left today."""
+        day, calls = self._load()  # written atomically: a read sees one whole count
+        return max(0, self.limit - (calls if day == self._today() else 0))
 
 
 class Reviewer:
@@ -342,20 +378,47 @@ class Reviewer:
             self._known[key] = reply.value
 
 
-def build_reviewer(
-    models: Mapping[str, Any], directory: Path, *, max_calls_per_day: int
-) -> Reviewer:
-    """A Reviewer over a lite-model client built from `models` (a `ModelsConfig` as a dict,
-    validated with the deploy config). lite-model checks it all now — backends, the key's
-    environment variable, extras — so a bad one stops the start, never a later call. Its
-    messages name roles, backends and variables, never a value."""
+@dataclass(frozen=True)
+class ModelClient:
+    """A lite-model client for one role, as `build_model_client` makes it."""
+
+    model: "Model"
+    model_id: str  # "backend:model", as lite-model resolves the role: its own model or the default
+
+
+def build_model_client(models: Mapping[str, Any], role: str, section: str) -> ModelClient:
+    """A lite-model client for `role` from `models` (a `ModelsConfig` as a dict, validated with
+    the deploy config). lite-model checks it all now — backends, the key's environment
+    variable, extras — so a bad one stops the start, never a later call. Its messages name the
+    config `section` ("[review]"), roles, backends and variables, never a value."""
     from lite_model import ConfigError, ModelsConfig, RolePolicy, RoleSpec, build
 
     config = ModelsConfig.model_validate(models)
     try:
-        client = build(config, RoleSpec({ROLE: RolePolicy()}))
+        client = build(config, RoleSpec({role: RolePolicy()}))
     except ConfigError as exc:
-        raise SourceError(f"the [review] model config cannot be used: {exc}") from None
-    target = client.target(ROLE)  # as lite-model resolves the role: its own model, or the default
-    model_id = f"{target.backend}:{target.model}"
-    return Reviewer(client, model_id, directory, max_calls_per_day=max_calls_per_day)
+        raise SourceError(f"the {section} model config cannot be used: {exc}") from None
+    target = client.target(role)
+    return ModelClient(client, f"{target.backend}:{target.model}")
+
+
+def model_key_envs(models: Mapping[str, Any], role: str) -> set[str]:
+    """Every environment variable a model config (validated with the deploy config, and built
+    by `build_model_client` first: an unknown backend is refused there) reads a key from: each
+    backend's `api_key_env`, and the one `role` reads by its backend type's default (e.g.
+    ANTHROPIC_API_KEY) when none is named. Names only: never a value."""
+    from lite_model import ModelsConfig
+    from lite_model.config import target
+
+    config = ModelsConfig.model_validate(models)
+    names = {b.api_key_env for b in config.backends.values() if b.api_key_env is not None}
+    key = target(config, role).api_key_env
+    return names if key is None else names | {key}
+
+
+def build_reviewer(
+    models: Mapping[str, Any], directory: Path, *, max_calls_per_day: int
+) -> Reviewer:
+    """A Reviewer over a lite-model client built from `models` (`build_model_client`)."""
+    built = build_model_client(models, ROLE, "[review]")
+    return Reviewer(built.model, built.model_id, directory, max_calls_per_day=max_calls_per_day)

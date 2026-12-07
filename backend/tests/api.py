@@ -5,6 +5,7 @@ from typing import Any
 
 from fastapi.testclient import TestClient
 
+from lite_prompt.assistant import Assistant
 from lite_prompt.code.identity import Scanner
 from lite_prompt.review import Reviewer
 from lite_prompt.server.app import create_app
@@ -19,6 +20,7 @@ def client_for(
     static_dir: Path | None = None,
     scanner: Scanner | None = None,
     reviewer: Reviewer | None = None,
+    assistant: Assistant | None = None,
 ) -> TestClient:
     app = create_app(
         repos,
@@ -27,6 +29,7 @@ def client_for(
         origins={BASE},
         scanner=scanner,
         reviewer=reviewer,
+        assistant=assistant,
     )
     return TestClient(app, base_url=BASE)
 
@@ -38,8 +41,9 @@ class Api:
         repo_id: str,
         scanner: Scanner | None = None,
         reviewer: Reviewer | None = None,
+        assistant: Assistant | None = None,
     ) -> None:
-        self.client = client_for(repos, scanner=scanner, reviewer=reviewer)
+        self.client = client_for(repos, scanner=scanner, reviewer=reviewer, assistant=assistant)
         self.repo_id = repo_id
         self.base = f"/api/repos/{repo_id}"
 
@@ -65,6 +69,7 @@ def open_api(
     ref: str = "HEAD",
     scanner: Scanner | None = None,
     reviewer: Reviewer | None = None,
+    assistant: Assistant | None = None,
 ) -> Api:
     repos = Repos(git_executable=git_executable)
-    return Api(repos, repos.open_local(root, ref).repo_id, scanner, reviewer)
+    return Api(repos, repos.open_local(root, ref).repo_id, scanner, reviewer, assistant)

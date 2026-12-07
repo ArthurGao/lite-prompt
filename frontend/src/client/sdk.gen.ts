@@ -2,7 +2,7 @@
 
 import type { Client, ClientMeta, Options as Options2, RequestResult, TDataShape } from './client';
 import { client } from './client.gen';
-import type { DraftAnalyzeData, DraftAnalyzeErrors, DraftAnalyzeResponses, DraftDiffData, DraftDiffErrors, DraftDiffResponses, DraftPatchData, DraftPatchErrors, DraftPatchResponses, GetContentData, GetContentErrors, GetContentResponses, GetDiffData, GetDiffErrors, GetDiffResponses, GetInfoData, GetInfoErrors, GetInfoResponses, GetRepoData, GetRepoErrors, GetRepoResponses, HealthData, HealthErrors, HealthResponses, ListPromptsData, ListPromptsErrors, ListPromptsResponses, ListReposData, ListReposErrors, ListReposResponses, ListVersionsData, ListVersionsErrors, ListVersionsResponses, OpenRepoData, OpenRepoErrors, OpenRepoResponses, RefreshRepoData, RefreshRepoErrors, RefreshRepoResponses } from './types.gen';
+import type { AskAssistantData, AskAssistantErrors, AskAssistantResponses, CheckAssistCodeData, CheckAssistCodeErrors, CheckAssistCodeResponses, DraftAnalyzeData, DraftAnalyzeErrors, DraftAnalyzeResponses, DraftDiffData, DraftDiffErrors, DraftDiffResponses, DraftPatchData, DraftPatchErrors, DraftPatchResponses, GetContentData, GetContentErrors, GetContentResponses, GetDiffData, GetDiffErrors, GetDiffResponses, GetInfoData, GetInfoErrors, GetInfoResponses, GetRepoData, GetRepoErrors, GetRepoResponses, HealthData, HealthErrors, HealthResponses, ListPromptsData, ListPromptsErrors, ListPromptsResponses, ListReposData, ListReposErrors, ListReposResponses, ListVersionsData, ListVersionsErrors, ListVersionsResponses, OpenRepoData, OpenRepoErrors, OpenRepoResponses, RefreshRepoData, RefreshRepoErrors, RefreshRepoResponses } from './types.gen';
 
 export type Options<TData extends TDataShape = TDataShape, ThrowOnError extends boolean = boolean, TResponse = unknown> = Options2<TData, ThrowOnError, TResponse> & {
     /**
@@ -17,6 +17,20 @@ export type Options<TData extends TDataShape = TDataShape, ThrowOnError extends 
      */
     meta?: keyof ClientMeta extends never ? Record<string, unknown> : ClientMeta;
 };
+
+/**
+ * Checkassistcode
+ *
+ * Accept a code before any model call; local mode needs none ("local").
+ */
+export const checkAssistCode = <ThrowOnError extends boolean = false>(options: Options<CheckAssistCodeData, ThrowOnError>): RequestResult<CheckAssistCodeResponses, CheckAssistCodeErrors, ThrowOnError> => (options.client ?? client).post<CheckAssistCodeResponses, CheckAssistCodeErrors, ThrowOnError>({
+    url: '/api/assist/check',
+    ...options,
+    headers: {
+        'Content-Type': 'application/json',
+        ...options.headers
+    }
+});
 
 /**
  * Health
@@ -53,6 +67,20 @@ export const openRepo = <ThrowOnError extends boolean = false>(options: Options<
  * Getrepo
  */
 export const getRepo = <ThrowOnError extends boolean = false>(options: Options<GetRepoData, ThrowOnError>): RequestResult<GetRepoResponses, GetRepoErrors, ThrowOnError> => (options.client ?? client).get<GetRepoResponses, GetRepoErrors, ThrowOnError>({ url: '/api/repos/{repo_id}', ...options });
+
+/**
+ * Askassistant
+ *
+ * Ask the model about a change or a prompt, or one follow-up on its answer.
+ */
+export const askAssistant = <ThrowOnError extends boolean = false>(options: Options<AskAssistantData, ThrowOnError>): RequestResult<AskAssistantResponses, AskAssistantErrors, ThrowOnError> => (options.client ?? client).post<AskAssistantResponses, AskAssistantErrors, ThrowOnError>({
+    url: '/api/repos/{repo_id}/assist',
+    ...options,
+    headers: {
+        'Content-Type': 'application/json',
+        ...options.headers
+    }
+});
 
 /**
  * Getcontent

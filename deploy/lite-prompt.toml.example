@@ -57,3 +57,24 @@ source = "ArthurGao/lite-rag"   # owner/repo on GitHub; lower-cased into one can
 # [review.models.backends.anthropic]
 # type = "anthropic"
 # api_key_env = "ANTHROPIC_API_KEY"
+
+# Model assistant behind access codes (design §20): "review this change" and "improve this prompt"
+# in the page, answered by a model through lite-model's role `prompt.assist`. Without this table
+# there is no assistant. The codes themselves are in .env (LITE_PROMPT_ASSIST_CODES, name:code
+# pairs), never here; a served config with [assist] and no valid code refuses to start. Budgets
+# reset at 00:00 UTC. The values below are the defaults; `models` is a lite-model ModelsConfig.
+#
+# The demo: the owner's llm-gateway on the VM at its default address (http://127.0.0.1:8787/v1,
+# the container runs with host networking); the gateway's client token in LITE_PROMPT_GATEWAY_TOKEN.
+# [assist]
+# codes_env = "LITE_PROMPT_ASSIST_CODES"
+# calls_per_code_per_day = 30
+# calls_per_day = 100               # all codes together
+# calls_per_ip_per_minute = 5       # the last X-Forwarded-For entry Caddy sets
+# bad_codes_per_ip_per_hour = 10
+# [assist.models]
+# backend = "gateway"
+# model = "claude-sub"
+# [assist.models.backends.gateway]
+# type = "gateway"
+# api_key_env = "LITE_PROMPT_GATEWAY_TOKEN"

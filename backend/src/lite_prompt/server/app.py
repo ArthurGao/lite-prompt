@@ -1,5 +1,6 @@
 """The viewer's HTTP API (design §12) and the built single-page app with this process's token."""
 
+from collections.abc import Callable
 from pathlib import Path
 from typing import Annotated, Any
 from urllib.parse import quote
@@ -10,16 +11,24 @@ from fastapi.responses import HTMLResponse, Response
 from fastapi.routing import APIRoute
 from fastapi.staticfiles import StaticFiles
 
-from lite_prompt import __version__, tokens
+from lite_prompt import __version__, assist, tokens
+from lite_prompt.assistant import Assistant
 from lite_prompt.code.identity import Scanner
 from lite_prompt.contracts import (
     AppInfo,
+    AssistAnswer,
+    AssistCheck,
+    AssistCheckRequest,
+    AssistInfo,
+    AssistLimits,
+    AssistRequest,
     Content,
     Diff,
     DraftAnalysis,
     DraftAnalyzeRequest,
     DraftDiffRequest,
     DraftPatchRequest,
+    DraftSide,
     ErrorBody,
     Health,
     OpenRequest,
@@ -29,7 +38,14 @@ from lite_prompt.contracts import (
     Side,
     VersionList,
 )
-from lite_prompt.errors import DraftTooLarge, LitePromptError, OpenDisabled, validation_problems
+from lite_prompt.errors import (
+    AssistDisabled,
+    BadAssist,
+    DraftTooLarge,
+    LitePromptError,
+    OpenDisabled,
+    validation_problems,
+)
 from lite_prompt.history import History
 from lite_prompt.review import Reviewer
 from lite_prompt.server.guard import Guard, Served, error_body
@@ -48,6 +64,7 @@ ERRORS = {
     "5XX": "git failed, timed out or unreachable",
 }
 DRAFT_LIMIT = "at most 60 draft requests a minute from one address; try again shortly"
+LOCAL_CLIENT = "loopback"  # the client of an assistant without codes: it has no per-address limit
 
 
 def error_responses(*, spelled_out: bool = False) -> dict[int | str, dict[str, Any]]:
@@ -112,6 +129,7 @@ def create_app(
     reviewer: Reviewer | None = None,
     review_on_build: bool = True,
     visitors: Visitors | None = None,
+    assistant: Assistant | None = None,
 ) -> FastAPI:
     """`served`: served mode's guard settings (design §17.3); None for local mode. `counter`:
     the token estimate (design §11); default tiktoken's o200k_base. `scanner`: finds prompts in
@@ -119,7 +137,8 @@ def create_app(
     uncertain prompts in code (§18.3); None: no review. `review_on_build`: index building submits
     to it (local mode); served mode passes False and submits from the background pass only.
     `visitors`: served mode with `[open] enabled` (design §19): visitors open public GitHub
-    repos within its limits; None there: `POST /api/repos` is 405. Ignored in local mode."""
+    repos within its limits; None there: `POST /api/repos` is 405. Ignored in local mode.
+    `assistant`: the prompt assistant of `[assist]` (design §20); None: its routes are 404."""
     app = FastAPI(
         title="lite-prompt",
         version=__version__,
@@ -154,13 +173,27 @@ def create_app(
     @app.get("/api/info", response_model=AppInfo)
     def getInfo() -> AppInfo:
         """What the home page may offer (design §19.1)."""
+        shown = None
+        if assistant is not None:
+            limits = AssistLimits(
+                calls_per_code_per_day=assistant.config.calls_per_code_per_day,
+                calls_per_day=assistant.config.calls_per_day,
+            )
+            shown = AssistInfo(needs_code=assistant.needs_code, limits=limits)
         if served is None:
-            return AppInfo(mode="local", can_open=True, open_kinds=["github", "local"], limits=None)
+            return AppInfo(
+                mode="local",
+                can_open=True,
+                open_kinds=["github", "local"],
+                limits=None,
+                assist=shown,
+            )
         return AppInfo(
             mode="served",
             can_open=visitors is not None,
             open_kinds=["github"],
             limits=visitors.limits() if visitors is not None else None,
+            assist=shown,
         )
 
     @app.post("/api/repos", response_model=RepoDetail)
@@ -268,11 +301,59 @@ def create_app(
             patch = history.draft_patch(snapshot, body.base, body.path, body.text)
         return PatchResponse(patch, headers={"Content-Disposition": _attachment(body.path)})
 
-    # exactly these routes' paths: a lookalike (`/draft/Diff`, `/draft/diff/x`) keeps 4 KB
+    # The assistant (design §20.4, §20.6). Order of checks: an assistant at all → the code, once
+    # (`admit`, before the repository is read, so no request without one learns anything of it)
+    # → the allow-list (every side through `content`, before any budget) → the assistant's own:
+    # the stored answer (the diff is built only on a miss), then the limits and budgets, then
+    # the model. A follow-up by `answer_id` reads no side: the stored record holds the data
+    # block that passed the allow-list.
+    def need_assistant() -> Assistant:
+        if assistant is None:
+            raise AssistDisabled()
+        return assistant
+
+    def client_of(helper: Assistant, request: Request) -> str:
+        # an assistant with codes (served mode) limits each address; one without has no limit
+        return client_address(request) if helper.needs_code else LOCAL_CLIENT
+
+    @app.post("/api/assist/check", response_model=AssistCheck)
+    def checkAssistCode(body: AssistCheckRequest, request: Request) -> AssistCheck:
+        """Accept a code before any model call; local mode needs none ("local")."""
+        helper = need_assistant()
+        name, remaining = helper.check(body.code, client_of(helper, request))
+        return AssistCheck(name=name, remaining_today=remaining)
+
+    assist_path = "/api/repos/{repo_id}/assist"
+
+    @app.post(assist_path, response_model=AssistAnswer)
+    def askAssistant(repo_id: str, body: AssistRequest, request: Request) -> AssistAnswer:
+        """Ask the model about a change or a prompt, or one follow-up on its answer."""
+        helper = need_assistant()
+        if any(isinstance(side, DraftSide) for side in (body.left, body.right, body.target)):
+            raise BadAssist("the assistant takes versions only")  # P9b; P9c takes drafts
+        who = helper.admit(body.code, client_of(helper, request))
+        follow_up = body.follow_up
+        if follow_up is not None and follow_up.answer_id is not None:
+            return helper.ask_follow_up(who, body.task, follow_up.answer_id, follow_up.question)
+        make: Callable[[], assist.ChangeInput | assist.ImproveInput]
+        left, right, target = body.left, body.right, body.target
+        with repos.reading(repo_id, body.at) as snapshot:
+            if body.task == "review_change" and isinstance(left, Side) and isinstance(right, Side):
+                parts, make = history.change_input(snapshot, left, right)
+            elif body.task == "improve" and isinstance(target, Side):
+                parts, make = history.improve_input(snapshot, target)
+            else:  # AssistRequest's own check refuses these first
+                raise BadAssist("review_change takes left and right; improve takes a target")
+        key = assist.answer_id(body.task, parts, helper.model_id)
+        return helper.ask(who, body.task, key, lambda: assist.data_block(make()))
+
+    # exactly these routes' paths: a lookalike (`/draft/Diff`, `/draft/diff/x`, `/assist/x`)
+    # keeps 4 KB
     large = [
         route.path_regex
         for route in app.routes
-        if isinstance(route, APIRoute) and route.path.startswith(f"{draft}/")
+        if isinstance(route, APIRoute)
+        and (route.path.startswith(f"{draft}/") or route.path == assist_path)
     ]
     app.add_middleware(
         Guard,

@@ -5,7 +5,7 @@ model, llm-gateway or the network (AGENTS.md rule 8)."""
 import json
 import logging
 import threading
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -84,6 +84,24 @@ def test_context_lines_are_cut_and_crlf_dropped() -> None:
     assert context_of(source, 2, 2).split("\n") == ["a = 1", "x" * review.MAX_LINE, "b = 2"]
 
 
+@pytest.mark.parametrize(
+    ("source", "first", "last"),
+    [
+        ('p = "Summarise the text."\n\n', 1, 1),  # the context ends on a blank line
+        (numbered(3) + "\n\n", 2, 3),
+        (numbered(40), 20, 22),
+    ],
+)
+def test_the_assistant_sees_the_code_as_the_reviewer_does(
+    source: str, first: int, last: int
+) -> None:
+    """The assistant's code context (from the lines a prompt in code's content carries) is
+    what the reviewer shows for the same string (design §20.5): a blank last line included."""
+    from lite_prompt.history import _code_text, code_context
+
+    assert _code_text(code_context(source, first, last)) == context_of(source, first, last)
+
+
 def test_the_user_message_caps_the_text_and_carries_the_context() -> None:
     long = "You are a careful assistant. " * 400  # 11 600 characters
     shown = messages(review_item(long, numbered(40), 20, 20))
@@ -132,6 +150,15 @@ def test_the_key_takes_the_capped_text() -> None:
 
 def test_the_key_fields_cannot_run_into_each_other() -> None:
     assert review_key(ReviewItem("ab", "c"), "m") != review_key(ReviewItem("a", "bc"), "m")
+
+
+def test_the_key_is_pinned() -> None:
+    """A stored verdict keeps its key across a refactor of the hashing: these bytes must not
+    change unless REVIEW_PROMPT_VERSION does."""
+    item = ReviewItem("Summarise the text for {{ title }}. 语气", "var p = Build();")
+    assert review_key(item, "gateway:claude-sub") == (
+        "01d2e11c4941dfd65cefba0c973071066e14ebae3652c591959f82a1abd7c9fd"
+    )
 
 
 # the store
@@ -232,6 +259,54 @@ def test_two_budgets_over_one_file_share_the_limit(tmp_path: Path) -> None:
     b = review.DailyBudget(path, 2, clock)
     assert [a.take(), b.take(), a.take(), b.take()] == [True, True, False, False]
     assert json.loads(path.read_text())["calls"] == 2
+
+
+def test_a_refund_gives_back_one_call_of_today_only(tmp_path: Path) -> None:
+    """P9: the assistant gives back a budget taken for a call that was not billed (design
+    §20.6). `take_day` returns the UTC date it counted the call on; `refund(day)` gives it back only
+    on that day."""
+    path = tmp_path / "budget.json"
+    clock = Clock(datetime(2026, 12, 7, 23, 0, tzinfo=UTC))
+    budget = review.DailyBudget(path, 2, clock)
+    assert budget.remaining() == 2
+    day = budget.take_day()
+    assert [day, budget.take_day(), budget.take_day()] == [
+        date(2026, 12, 7),
+        date(2026, 12, 7),
+        None,
+    ]
+    assert budget.remaining() == 0
+    budget.refund(date(2026, 12, 7))
+    assert budget.remaining() == 1
+    assert json.loads(path.read_text()) == {"date": "2026-12-07", "calls": 1}
+    assert budget.take_day() == date(2026, 12, 7)
+    clock.now += timedelta(hours=1)  # 00:00 UTC on the 8th
+    assert budget.remaining() == 2
+    budget.refund(date(2026, 12, 7))  # an empty new day: nothing to give, never below 0
+    assert json.loads(path.read_text()) == {"date": "2026-12-07", "calls": 2}
+    assert budget.remaining() == 2
+
+
+def test_a_call_counted_before_midnight_is_not_refunded_to_the_new_day(tmp_path: Path) -> None:
+    path = tmp_path / "budget.json"
+    clock = Clock(datetime(2026, 12, 7, 23, 59, tzinfo=UTC))
+    budget = review.DailyBudget(path, 2, clock)
+    yesterday = budget.take_day()  # a call starts at 23:59 ...
+    assert yesterday == date(2026, 12, 7)
+    clock.now += timedelta(minutes=2)
+    assert budget.take_day() == date(2026, 12, 8)  # ... another one is counted on the 8th ...
+    budget.refund(yesterday)  # ... and the first fails after midnight: the 8th keeps its call
+    assert json.loads(path.read_text()) == {"date": "2026-12-08", "calls": 1}
+    assert budget.remaining() == 1
+    budget.refund(date(2026, 12, 8))
+    assert budget.remaining() == 2
+
+
+def test_the_spent_warning_is_the_callers(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
+    budget = review.DailyBudget(tmp_path / "b.json", 1, Clock(), spent="mine: %d calls spent")
+    with caplog.at_level(logging.WARNING, logger="lite_prompt.review"):
+        assert [budget.take(), budget.take(), budget.take()] == [True, False, False]
+    assert [r.getMessage() for r in caplog.records] == ["mine: 1 calls spent"]  # once a day
 
 
 def test_the_budget_survives_a_restart(tmp_path: Path) -> None:

@@ -144,6 +144,76 @@ class NotAFile(LitePromptError):
     code = "not_a_file"
 
 
+# --- P9 assistant (design §20.4): fixed messages, so no response ever carries a code, a model's
+# words or an exception's text.
+
+
+class _Fixed(LitePromptError):
+    """An error whose message is fixed unless the raiser names one."""
+
+    message = ""
+
+    def __init__(self, message: str | None = None) -> None:
+        super().__init__(message or self.message)
+
+
+class BadAssist(LitePromptError, ValueError):
+    """An assistant request whose fields do not fit its task (a ValueError, as BadDraft: raised
+    while the request model is validated)."""
+
+    status = 400
+    code = "bad_request"
+
+
+class AssistDisabled(_Fixed):
+    """No `[assist]` in the config: no assistant (design §20.3)."""
+
+    status = 404
+    code = "assist_disabled"
+    message = "the assistant is not configured here"
+
+
+class AssistCodeInvalid(_Fixed):
+    """A missing or wrong assistant code (served mode)."""
+
+    status = 403
+    code = "assist_code_invalid"
+    message = "this assistant code is not valid"
+
+
+class AssistQuota(LitePromptError):
+    """A limit is reached: wrong codes or calls per address, a code's or everyone's daily
+    budget. The message names the limit and when it resets."""
+
+    status = 429
+    code = "assist_quota"
+
+
+class AssistBusy(_Fixed):
+    """Two assistant calls are running in this process already."""
+
+    status = 429
+    code = "assist_busy"
+    message = "the assistant is answering two questions already; try again shortly"
+
+
+class AssistFailed(_Fixed):
+    """The model call failed or its answer did not validate; the log names the exception type,
+    the response never more than this message."""
+
+    status = 502
+    code = "assist_failed"
+    message = "the model did not answer, try again"
+
+
+class AnswerNotFound(_Fixed):
+    """A follow-up to an answer this server does not keep."""
+
+    status = 404
+    code = "answer_not_found"
+    message = "this answer is not known here; press the button again"
+
+
 def validation_problems(errors: Iterable[Mapping[str, Any]], root: str, *, skip: int = 0) -> str:
     """pydantic / FastAPI validation errors as one line, `location: message; …`, never echoing
     the offending value. `skip` drops leading location parts (FastAPI's "query")."""

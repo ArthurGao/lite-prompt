@@ -33,7 +33,8 @@ export default defineConfig({
   webServer: {
     command: [
       `uv run --directory ${here('../backend')} python -m tests.e2e.fixture_server`,
-      `--root ${E2E} --static ${here('./dist')} --port ${PORT}`,
+      // --assist: the prompt assistant over lite-model's FakeModel (local mode, no code; e2e/assist.spec.ts)
+      `--root ${E2E} --static ${here('./dist')} --port ${PORT} --assist`,
     ].join(' '),
     url: `http://127.0.0.1:${PORT}/api/health`,
     reuseExistingServer: false,

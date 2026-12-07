@@ -1,11 +1,13 @@
 import { type UseQueryResult, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link, createFileRoute, useNavigate } from '@tanstack/react-router'
-import { type ReactNode, useMemo } from 'react'
+import { type ReactNode, useMemo, useRef } from 'react'
 import type { Diff, PromptSummary, Version } from '@/client/types.gen'
 import { DiffNotices, DiffSummaryLine } from '@/components/DiffSummary'
-import { DiffView } from '@/components/DiffView'
+import { AssistPanel } from '@/components/AssistPanel'
+import { DiffView, lineId } from '@/components/DiffView'
 import { BaseProblems } from '@/components/DraftEditor'
 import { LoadError, Loading, MarkChip, Notice, WorktreeBadge } from '@/components/ui'
+import { revealQuote } from '@/lib/assist'
 import { describeBase, useDraftBase } from '@/lib/draftBase'
 import { DRAFT, DRAFT_ELSEWHERE, DRAFT_LABEL, draftKey, useDraft, withBaseNewlines } from '@/lib/drafts'
 import { relativeAge, versionLabel, versionSha } from '@/lib/format'
@@ -280,22 +282,51 @@ type CompareProps = {
   full: boolean
 }
 
-/** Two known versions (`GET /diff`). */
+/**
+ * Two known versions (`GET /diff`), with the assistant's "Review this change" beside them (design
+ * §20.7). An answer's quote is looked for in the diff's lines on screen (a collapsed region is not).
+ */
 function KnownCompare({ repoId, at, sides, layout, full }: CompareProps) {
   const diff = useQuery(diffQuery(repoId, at, sides, full))
   const leftVersions = useQuery(versionsQuery(repoId, at, sides.leftPath))
   const rightVersions = useQuery(versionsQuery(repoId, at, sides.rightPath))
   const leftVersion = versionByRev(leftVersions.data?.versions, sides.leftRev)
   const rightVersion = versionByRev(rightVersions.data?.versions, sides.rightRev)
+  const shown = useRef<HTMLDivElement>(null)
+  const showQuote = (quote: string): boolean => {
+    const lines = diff.data?.hunks.flatMap((hunk) => hunk.lines) ?? []
+    return revealQuote(
+      lines.map((l) => l.text),
+      quote,
+      (i) => {
+        const line = lines[i]
+        return line && shown.current?.querySelector(`[data-line="${lineId(line)}"]`)
+      },
+    )
+  }
   return (
-    <CompareView
-      diff={diff}
-      left={leftVersion}
-      right={rightVersion}
-      headers={{ left: <SideHeader version={leftVersion} />, right: <SideHeader version={rightVersion} /> }}
-      layout={layout}
-      full={full}
-    />
+    <div className="flex flex-col gap-3 lg:flex-row lg:items-start">
+      <div ref={shown} className="flex min-w-0 flex-1 flex-col gap-2.5">
+        <CompareView
+          diff={diff}
+          left={leftVersion}
+          right={rightVersion}
+          headers={{ left: <SideHeader version={leftVersion} />, right: <SideHeader version={rightVersion} /> }}
+          layout={layout}
+          full={full}
+        />
+      </div>
+      <AssistPanel
+        task="review_change"
+        repoId={repoId}
+        at={at}
+        sides={{
+          left: { path: sides.leftPath, rev: sides.leftRev },
+          right: { path: sides.rightPath, rev: sides.rightRev },
+        }}
+        onQuote={showQuote}
+      />
+    </div>
   )
 }
 

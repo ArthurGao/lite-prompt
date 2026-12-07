@@ -14,9 +14,10 @@ from typing import Annotated
 import typer
 
 from lite_prompt import __version__
-from lite_prompt.deploy_config import DeployConfig, load_config
+from lite_prompt.assistant import Assistant, build_assistant
+from lite_prompt.deploy_config import DeployConfig, load_codes, load_config, secret_env_names
 from lite_prompt.errors import LitePromptError, SourceError
-from lite_prompt.git import ensure_git
+from lite_prompt.git import ensure_git, hide_from_git
 from lite_prompt.github import cache_root
 from lite_prompt.repo_config import DEFAULTS, with_overrides
 from lite_prompt.review import Reviewer, build_reviewer
@@ -99,6 +100,24 @@ def _reviewer(config: DeployConfig | None) -> Reviewer | None:
     )
 
 
+def _assistant(config: DeployConfig | None, served: bool) -> Assistant | None:
+    """The prompt assistant a config's `[assist]` asks for (design §20.3), its budgets and
+    answers under the cache root; None without one (and lite-model is never imported). Served
+    mode reads the access codes from the environment and refuses to start without a valid one;
+    local mode never reads them."""
+    if config is None or config.assist is None:
+        return None
+    codes = load_codes(config.assist, os.environ) if served else None
+    return build_assistant(config.assist, cache_root() / "assist", codes)
+
+
+def _hide_model_keys(config: DeployConfig | None) -> None:
+    """Keep the model keys the config names from every git call (design §20.3); after the
+    model clients are built (a bad config is refused there), before any git call."""
+    if config is not None:
+        hide_from_git(secret_env_names(config))
+
+
 def _check(name: str, repos: Repos, static_dir: Path, served: Served | None) -> None:
     codes = server_run.check(repos, static_dir, served)
     typer.echo(f"{name} check: / {codes['/']}, /api/health {codes['/api/health']}")
@@ -136,6 +155,8 @@ def view(
     server_run.check_host(host)
     settings = load_config(config) if config is not None else None
     reviewer = _reviewer(settings)  # a bad [review] stops here, before any clone
+    assistant = _assistant(settings, served=False)  # so does a bad [assist]
+    _hide_model_keys(settings)
     repos = _repos(rule_overrides(include, exclude, tag_pattern))
     if settings is not None:
         for entry in settings.repos:
@@ -149,7 +170,9 @@ def view(
     url = server_run.base_url(host, port) + "/"
     typer.echo(f"lite-prompt on {url}  (Ctrl-C stops)")
     on_listening = functools.partial(webbrowser.open, url) if open_browser else None
-    server_run.serve(repos, host, port, static_dir, on_listening, reviewer=reviewer)
+    server_run.serve(
+        repos, host, port, static_dir, on_listening, reviewer=reviewer, assistant=assistant
+    )
 
 
 @app.command()
@@ -166,6 +189,8 @@ def serve(
     # refused before any clone or bind: no served mode without the proxy in front
     served = server_run.served_settings(settings, os.environ)
     reviewer = _reviewer(settings)  # a bad [review] stops the start too
+    assistant = _assistant(settings, served=True)  # and `[assist]` without a valid code
+    _hide_model_keys(settings)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
     repos = _repos()
     for entry in settings.repos:
@@ -188,4 +213,5 @@ def serve(
         refresh_every=settings.refresh_minutes * 60,
         reviewer=reviewer,
         visitors=visitors,
+        assistant=assistant,
     )

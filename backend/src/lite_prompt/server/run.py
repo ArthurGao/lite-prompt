@@ -21,6 +21,7 @@ import httpx2
 import uvicorn
 from fastapi import FastAPI
 
+from lite_prompt.assistant import Assistant
 from lite_prompt.deploy_config import DeployConfig
 from lite_prompt.errors import LitePromptError, SourceError
 from lite_prompt.history import History
@@ -154,10 +155,12 @@ def _viewer(
     served: Served | None = None,
     reviewer: Reviewer | None = None,
     visitors: Visitors | None = None,
+    assistant: Assistant | None = None,
 ) -> Iterator[tuple[uvicorn.Server, socket.socket]]:
     """Bound and ready to run. Local mode (`served` None) refuses a non-loopback host before
     binding; served mode binds any host, its guard requiring the proxy secret on every request.
-    `reviewer`: the model review of uncertain prompts in code (design §18.3), or None."""
+    `reviewer`: the model review of uncertain prompts in code (design §18.3), or None.
+    `assistant`: the prompt assistant (design §20), or None."""
     if served is None:
         check_host(host)
     family = socket.AF_INET6 if ":" in host else socket.AF_INET
@@ -178,6 +181,7 @@ def _viewer(
             reviewer=reviewer,
             review_on_build=served is None,  # served mode: the background pass submits
             visitors=visitors,
+            assistant=assistant,
         )
         yield uvicorn.Server(uvicorn.Config(app, log_level="warning", lifespan="off")), sock
 
@@ -193,13 +197,15 @@ def serve(
     refresh_every: float | None = None,
     reviewer: Reviewer | None = None,
     visitors: Visitors | None = None,
+    assistant: Assistant | None = None,
 ) -> None:
     """Run the viewer until interrupted; `on_listening` runs once the socket accepts
     connections (opening the browser earlier could show a refused connection). `refresh_every`
     (seconds) starts the timed refresh of GitHub repos; in served mode with a reviewer it also
     runs the review pass, at start and after each refresh (design §18.3). `visitors`: served
-    mode's open box (design §19)."""
-    with _viewer(repos, host, port, static_dir, served, reviewer, visitors) as (server, sock):
+    mode's open box (design §19). `assistant`: the prompt assistant (design §20)."""
+    viewer = _viewer(repos, host, port, static_dir, served, reviewer, visitors, assistant)
+    with viewer as (server, sock):
         app = server.config.app
         assert isinstance(app, FastAPI)
         history: History = app.state.history

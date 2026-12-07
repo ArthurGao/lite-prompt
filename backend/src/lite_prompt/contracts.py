@@ -3,9 +3,9 @@ OpenAPI spec, and so the frontend's client, comes from these."""
 
 from typing import Annotated, Literal
 
-from pydantic import AfterValidator, BaseModel, ConfigDict, Field
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, model_validator
 
-from lite_prompt.errors import BadDraft, DraftTooLarge
+from lite_prompt.errors import BadAssist, BadDraft, DraftTooLarge
 
 
 class _Model(BaseModel):
@@ -43,13 +43,28 @@ class OpenLimits(_Model):
     opens_per_ip_per_hour: int
 
 
+class AssistLimits(_Model):
+    """The assistant's daily budgets (design §20.3), shown with its panel."""
+
+    calls_per_code_per_day: int
+    calls_per_day: int
+
+
+class AssistInfo(_Model):
+    """The assistant, when this viewer has one (design §20.4)."""
+
+    needs_code: bool  # served mode: an access code; local mode: none
+    limits: AssistLimits
+
+
 class AppInfo(_Model):
-    """What the home page may offer (design §19.1)."""
+    """What the home page may offer (design §19.1), and the assistant (§20.4)."""
 
     mode: Literal["local", "served"]
     can_open: bool  # POST /api/repos is allowed
     open_kinds: list[Literal["github", "local"]]  # what the open box accepts
     limits: OpenLimits | None  # served mode with opening enabled
+    assist: AssistInfo | None  # None: no `[assist]`, no assistant routes
 
 
 class OpenRequest(_Model):
@@ -323,3 +338,132 @@ class DraftPatchRequest(_Model):
     base: Side | None  # the version the draft edits; None: a new file
     path: DraftLabel  # the label both sides of the patch name
     text: DraftText
+
+
+# --- P9 assistant (design §20.4, §20.5). The structured answer is also the schema the model
+# answers in; a string or list past its bound is cut to it, never refused (as the review's
+# `reason`), so a long-winded model still gives an answer.
+
+MAX_QUOTE = 200
+MAX_SUMMARY = 1_000
+MAX_PROBLEM = 1_000  # an issue's problem, and its fix
+MAX_SUGGESTION = 500
+MAX_REWRITE = 12_000
+MAX_ISSUES = 8
+MAX_SUGGESTIONS = 5
+
+
+def _cut(limit: int) -> AfterValidator:
+    return AfterValidator(lambda value: value[:limit])
+
+
+class Issue(_Model):
+    severity: Literal["high", "medium", "low"]
+    quote: Annotated[str, _cut(MAX_QUOTE)] | None = Field(
+        description=f"a verbatim excerpt of the prompt, at most {MAX_QUOTE} characters, or null"
+    )
+    problem: Annotated[str, _cut(MAX_PROBLEM)]
+    fix: Annotated[str, _cut(MAX_PROBLEM)]
+
+
+class AssistResult(_Model):
+    """The assistant's answer to a button (design §20.5)."""
+
+    verdict: Literal["good", "mixed", "problems"] | None = Field(
+        default=None, description='"good", "mixed" or "problems" for a change; null otherwise'
+    )
+    summary: Annotated[str, _cut(MAX_SUMMARY)] = Field(description="one or two sentences")
+    issues: Annotated[list[Issue], _cut(MAX_ISSUES)] = Field(
+        default=[], description=f"at most {MAX_ISSUES}, the most important first"
+    )
+    suggestions: Annotated[list[Annotated[str, _cut(MAX_SUGGESTION)]], _cut(MAX_SUGGESTIONS)] = (
+        Field(default=[], description=f"at most {MAX_SUGGESTIONS} short improvements")
+    )
+    rewrite: Annotated[str, _cut(MAX_REWRITE)] | None = Field(
+        default=None, description="the full improved text, or null"
+    )
+
+
+AssistTask = Literal["review_change", "improve"]
+"""The assistant's two buttons: on the compare page, and on a prompt's content."""
+
+
+class AnswerModel(_Model):
+    """The model that answered, as lite-model's provenance names it."""
+
+    id: str
+    backend: str
+
+
+class AssistAnswer(_Model):
+    """An answer: `result` for a button, `text` for a follow-up (design §20.4)."""
+
+    answer_id: str
+    task: AssistTask
+    cached: bool
+    truncated: list[str]  # the parts of the input that were cut short
+    model: AnswerModel
+    remaining_today: int
+    result: AssistResult | None = None
+    text: str | None = None
+
+
+MAX_QUESTION = 1_000  # characters of a follow-up question
+MAX_CODE_CHARS = 200  # an access code is 20 characters or more; nothing longer is compared
+
+AssistCode = Annotated[str | None, Field(max_length=MAX_CODE_CHARS)]
+"""An access code as a request carries it: served mode checks it; local mode ignores it."""
+
+
+class AssistCheckRequest(_Model):
+    code: AssistCode = None
+
+
+class AssistCheck(_Model):
+    """A code accepted: whose it is and the calls it has left today (local mode: "local")."""
+
+    name: str
+    remaining_today: int
+
+
+class FollowUp(_Model):
+    """One follow-up to an earlier answer: a stored one by `answer_id`, or (a draft's, never
+    stored; P9c) the first answer the page holds."""
+
+    answer_id: str | None = None
+    first_answer: AssistResult | None = None
+    question: str = Field(min_length=1, max_length=MAX_QUESTION)
+
+
+class AssistRequest(_Model):
+    """A button or a follow-up (design §20.4). `review_change` compares `left` with `right`,
+    `improve` reads `target`; each side is checked against the allow-list like `/diff` and
+    `/content`. A follow-up by `answer_id` reads no side (design §20.9)."""
+
+    code: AssistCode = None
+    task: AssistTask
+    at: str
+    left: Side | DraftSide | None = None
+    right: Side | DraftSide | None = None
+    target: Side | DraftSide | None = None
+    follow_up: FollowUp | None = None
+
+    @model_validator(mode="after")
+    def _fits_its_task(self) -> "AssistRequest":
+        follow_up = self.follow_up
+        if follow_up is not None and follow_up.answer_id is not None:
+            if follow_up.first_answer is not None:
+                raise BadAssist("a follow-up names its answer_id or its first_answer, not both")
+            return self  # the stored answer holds the sides it was made from
+        if self.task == "review_change":
+            if self.left is None or self.right is None or self.target is not None:
+                raise BadAssist("review_change takes left and right, no target")
+        elif self.target is None or self.left is not None or self.right is not None:
+            raise BadAssist("improve takes a target, no left or right")
+        if follow_up is not None:
+            drafted = any(isinstance(s, DraftSide) for s in (self.left, self.right, self.target))
+            if follow_up.first_answer is None or not drafted:
+                raise BadAssist(
+                    "a follow-up names a stored answer_id; first_answer is for a draft's answer"
+                )
+        return self

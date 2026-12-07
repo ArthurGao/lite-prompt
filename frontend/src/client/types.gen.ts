@@ -5,11 +5,28 @@ export type ClientOptions = {
 };
 
 /**
+ * AnswerModel
+ *
+ * The model that answered, as lite-model's provenance names it.
+ */
+export type AnswerModel = {
+    /**
+     * Backend
+     */
+    backend: string;
+    /**
+     * Id
+     */
+    id: string;
+};
+
+/**
  * AppInfo
  *
- * What the home page may offer (design §19.1).
+ * What the home page may offer (design §19.1), and the assistant (§20.4).
  */
 export type AppInfo = {
+    assist: AssistInfo | null;
     /**
      * Can Open
      */
@@ -23,6 +40,168 @@ export type AppInfo = {
      * Open Kinds
      */
     open_kinds: Array<'github' | 'local'>;
+};
+
+/**
+ * AssistAnswer
+ *
+ * An answer: `result` for a button, `text` for a follow-up (design §20.4).
+ */
+export type AssistAnswer = {
+    /**
+     * Answer Id
+     */
+    answer_id: string;
+    /**
+     * Cached
+     */
+    cached: boolean;
+    model: AnswerModel;
+    /**
+     * Remaining Today
+     */
+    remaining_today: number;
+    result?: AssistResult | null;
+    /**
+     * Task
+     */
+    task: 'review_change' | 'improve';
+    /**
+     * Text
+     */
+    text?: string | null;
+    /**
+     * Truncated
+     */
+    truncated: Array<string>;
+};
+
+/**
+ * AssistCheck
+ *
+ * A code accepted: whose it is and the calls it has left today (local mode: "local").
+ */
+export type AssistCheck = {
+    /**
+     * Name
+     */
+    name: string;
+    /**
+     * Remaining Today
+     */
+    remaining_today: number;
+};
+
+/**
+ * AssistCheckRequest
+ */
+export type AssistCheckRequest = {
+    /**
+     * Code
+     */
+    code?: string | null;
+};
+
+/**
+ * AssistInfo
+ *
+ * The assistant, when this viewer has one (design §20.4).
+ */
+export type AssistInfo = {
+    limits: AssistLimits;
+    /**
+     * Needs Code
+     */
+    needs_code: boolean;
+};
+
+/**
+ * AssistLimits
+ *
+ * The assistant's daily budgets (design §20.3), shown with its panel.
+ */
+export type AssistLimits = {
+    /**
+     * Calls Per Code Per Day
+     */
+    calls_per_code_per_day: number;
+    /**
+     * Calls Per Day
+     */
+    calls_per_day: number;
+};
+
+/**
+ * AssistRequest
+ *
+ * A button or a follow-up (design §20.4). `review_change` compares `left` with `right`,
+ * `improve` reads `target`; each side is checked against the allow-list like `/diff` and
+ * `/content`. A follow-up by `answer_id` reads no side (design §20.9).
+ */
+export type AssistRequest = {
+    /**
+     * At
+     */
+    at: string;
+    /**
+     * Code
+     */
+    code?: string | null;
+    follow_up?: FollowUp | null;
+    /**
+     * Left
+     */
+    left?: Side | DraftSide | null;
+    /**
+     * Right
+     */
+    right?: Side | DraftSide | null;
+    /**
+     * Target
+     */
+    target?: Side | DraftSide | null;
+    /**
+     * Task
+     */
+    task: 'review_change' | 'improve';
+};
+
+/**
+ * AssistResult
+ *
+ * The assistant's answer to a button (design §20.5).
+ */
+export type AssistResult = {
+    /**
+     * Issues
+     *
+     * at most 8, the most important first
+     */
+    issues?: Array<Issue>;
+    /**
+     * Rewrite
+     *
+     * the full improved text, or null
+     */
+    rewrite?: string | null;
+    /**
+     * Suggestions
+     *
+     * at most 5 short improvements
+     */
+    suggestions?: Array<string>;
+    /**
+     * Summary
+     *
+     * one or two sentences
+     */
+    summary: string;
+    /**
+     * Verdict
+     *
+     * "good", "mixed" or "problems" for a change; null otherwise
+     */
+    verdict?: 'good' | 'mixed' | 'problems' | null;
 };
 
 /**
@@ -316,6 +495,24 @@ export type ErrorInfo = {
 };
 
 /**
+ * FollowUp
+ *
+ * One follow-up to an earlier answer: a stored one by `answer_id`, or (a draft's, never
+ * stored; P9c) the first answer the page holds.
+ */
+export type FollowUp = {
+    /**
+     * Answer Id
+     */
+    answer_id?: string | null;
+    first_answer?: AssistResult | null;
+    /**
+     * Question
+     */
+    question: string;
+};
+
+/**
  * Health
  */
 export type Health = {
@@ -353,6 +550,30 @@ export type Hunk = {
      * Right Start
      */
     right_start: number;
+};
+
+/**
+ * Issue
+ */
+export type Issue = {
+    /**
+     * Fix
+     */
+    fix: string;
+    /**
+     * Problem
+     */
+    problem: string;
+    /**
+     * Quote
+     *
+     * a verbatim excerpt of the prompt, at most 200 characters, or null
+     */
+    quote: string | null;
+    /**
+     * Severity
+     */
+    severity: 'high' | 'medium' | 'low';
 };
 
 /**
@@ -759,6 +980,35 @@ export type VersionList = {
     versions: Array<Version>;
 };
 
+export type CheckAssistCodeData = {
+    body: AssistCheckRequest;
+    path?: never;
+    query?: never;
+    url: '/api/assist/check';
+};
+
+export type CheckAssistCodeErrors = {
+    /**
+     * Bad input, unknown resource, unreadable
+     */
+    '4XX': ErrorBody;
+    /**
+     * git failed, timed out or unreachable
+     */
+    '5XX': ErrorBody;
+};
+
+export type CheckAssistCodeError = CheckAssistCodeErrors[keyof CheckAssistCodeErrors];
+
+export type CheckAssistCodeResponses = {
+    /**
+     * Successful Response
+     */
+    200: AssistCheck;
+};
+
+export type CheckAssistCodeResponse = CheckAssistCodeResponses[keyof CheckAssistCodeResponses];
+
 export type HealthData = {
     body?: never;
     path?: never;
@@ -910,6 +1160,40 @@ export type GetRepoResponses = {
 };
 
 export type GetRepoResponse = GetRepoResponses[keyof GetRepoResponses];
+
+export type AskAssistantData = {
+    body: AssistRequest;
+    path: {
+        /**
+         * Repo Id
+         */
+        repo_id: string;
+    };
+    query?: never;
+    url: '/api/repos/{repo_id}/assist';
+};
+
+export type AskAssistantErrors = {
+    /**
+     * Bad input, unknown resource, unreadable
+     */
+    '4XX': ErrorBody;
+    /**
+     * git failed, timed out or unreachable
+     */
+    '5XX': ErrorBody;
+};
+
+export type AskAssistantError = AskAssistantErrors[keyof AskAssistantErrors];
+
+export type AskAssistantResponses = {
+    /**
+     * Successful Response
+     */
+    200: AssistAnswer;
+};
+
+export type AskAssistantResponse = AskAssistantResponses[keyof AskAssistantResponses];
 
 export type GetContentData = {
     body?: never;

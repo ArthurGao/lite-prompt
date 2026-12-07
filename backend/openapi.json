@@ -1,10 +1,40 @@
 {
   "components": {
     "schemas": {
+      "AnswerModel": {
+        "additionalProperties": false,
+        "description": "The model that answered, as lite-model's provenance names it.",
+        "properties": {
+          "backend": {
+            "title": "Backend",
+            "type": "string"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "backend"
+        ],
+        "title": "AnswerModel",
+        "type": "object"
+      },
       "AppInfo": {
         "additionalProperties": false,
-        "description": "What the home page may offer (design §19.1).",
+        "description": "What the home page may offer (design §19.1), and the assistant (§20.4).",
         "properties": {
+          "assist": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AssistInfo"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "can_open": {
             "title": "Can Open",
             "type": "boolean"
@@ -43,9 +73,306 @@
           "mode",
           "can_open",
           "open_kinds",
-          "limits"
+          "limits",
+          "assist"
         ],
         "title": "AppInfo",
+        "type": "object"
+      },
+      "AssistAnswer": {
+        "additionalProperties": false,
+        "description": "An answer: `result` for a button, `text` for a follow-up (design §20.4).",
+        "properties": {
+          "answer_id": {
+            "title": "Answer Id",
+            "type": "string"
+          },
+          "cached": {
+            "title": "Cached",
+            "type": "boolean"
+          },
+          "model": {
+            "$ref": "#/components/schemas/AnswerModel"
+          },
+          "remaining_today": {
+            "title": "Remaining Today",
+            "type": "integer"
+          },
+          "result": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AssistResult"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "task": {
+            "enum": [
+              "review_change",
+              "improve"
+            ],
+            "title": "Task",
+            "type": "string"
+          },
+          "text": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Text"
+          },
+          "truncated": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Truncated",
+            "type": "array"
+          }
+        },
+        "required": [
+          "answer_id",
+          "task",
+          "cached",
+          "truncated",
+          "model",
+          "remaining_today"
+        ],
+        "title": "AssistAnswer",
+        "type": "object"
+      },
+      "AssistCheck": {
+        "additionalProperties": false,
+        "description": "A code accepted: whose it is and the calls it has left today (local mode: \"local\").",
+        "properties": {
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "remaining_today": {
+            "title": "Remaining Today",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "name",
+          "remaining_today"
+        ],
+        "title": "AssistCheck",
+        "type": "object"
+      },
+      "AssistCheckRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "code": {
+            "anyOf": [
+              {
+                "maxLength": 200,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Code"
+          }
+        },
+        "title": "AssistCheckRequest",
+        "type": "object"
+      },
+      "AssistInfo": {
+        "additionalProperties": false,
+        "description": "The assistant, when this viewer has one (design §20.4).",
+        "properties": {
+          "limits": {
+            "$ref": "#/components/schemas/AssistLimits"
+          },
+          "needs_code": {
+            "title": "Needs Code",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "needs_code",
+          "limits"
+        ],
+        "title": "AssistInfo",
+        "type": "object"
+      },
+      "AssistLimits": {
+        "additionalProperties": false,
+        "description": "The assistant's daily budgets (design §20.3), shown with its panel.",
+        "properties": {
+          "calls_per_code_per_day": {
+            "title": "Calls Per Code Per Day",
+            "type": "integer"
+          },
+          "calls_per_day": {
+            "title": "Calls Per Day",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "calls_per_code_per_day",
+          "calls_per_day"
+        ],
+        "title": "AssistLimits",
+        "type": "object"
+      },
+      "AssistRequest": {
+        "additionalProperties": false,
+        "description": "A button or a follow-up (design §20.4). `review_change` compares `left` with `right`,\n`improve` reads `target`; each side is checked against the allow-list like `/diff` and\n`/content`. A follow-up by `answer_id` reads no side (design §20.9).",
+        "properties": {
+          "at": {
+            "title": "At",
+            "type": "string"
+          },
+          "code": {
+            "anyOf": [
+              {
+                "maxLength": 200,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Code"
+          },
+          "follow_up": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/FollowUp"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "left": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Side"
+              },
+              {
+                "$ref": "#/components/schemas/DraftSide"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Left"
+          },
+          "right": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Side"
+              },
+              {
+                "$ref": "#/components/schemas/DraftSide"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Right"
+          },
+          "target": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Side"
+              },
+              {
+                "$ref": "#/components/schemas/DraftSide"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Target"
+          },
+          "task": {
+            "enum": [
+              "review_change",
+              "improve"
+            ],
+            "title": "Task",
+            "type": "string"
+          }
+        },
+        "required": [
+          "task",
+          "at"
+        ],
+        "title": "AssistRequest",
+        "type": "object"
+      },
+      "AssistResult": {
+        "additionalProperties": false,
+        "description": "The assistant's answer to a button (design §20.5).",
+        "properties": {
+          "issues": {
+            "default": [],
+            "description": "at most 8, the most important first",
+            "items": {
+              "$ref": "#/components/schemas/Issue"
+            },
+            "title": "Issues",
+            "type": "array"
+          },
+          "rewrite": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "the full improved text, or null",
+            "title": "Rewrite"
+          },
+          "suggestions": {
+            "default": [],
+            "description": "at most 5 short improvements",
+            "items": {
+              "type": "string"
+            },
+            "title": "Suggestions",
+            "type": "array"
+          },
+          "summary": {
+            "description": "one or two sentences",
+            "title": "Summary",
+            "type": "string"
+          },
+          "verdict": {
+            "anyOf": [
+              {
+                "enum": [
+                  "good",
+                  "mixed",
+                  "problems"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "\"good\", \"mixed\" or \"problems\" for a change; null otherwise",
+            "title": "Verdict"
+          }
+        },
+        "required": [
+          "summary"
+        ],
+        "title": "AssistResult",
         "type": "object"
       },
       "CategoryDiff": {
@@ -568,6 +895,44 @@
         "title": "ErrorInfo",
         "type": "object"
       },
+      "FollowUp": {
+        "additionalProperties": false,
+        "description": "One follow-up to an earlier answer: a stored one by `answer_id`, or (a draft's, never\nstored; P9c) the first answer the page holds.",
+        "properties": {
+          "answer_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Answer Id"
+          },
+          "first_answer": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AssistResult"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "question": {
+            "maxLength": 1000,
+            "minLength": 1,
+            "title": "Question",
+            "type": "string"
+          }
+        },
+        "required": [
+          "question"
+        ],
+        "title": "FollowUp",
+        "type": "object"
+      },
       "Health": {
         "additionalProperties": false,
         "properties": {
@@ -623,6 +988,48 @@
           "lines"
         ],
         "title": "Hunk",
+        "type": "object"
+      },
+      "Issue": {
+        "additionalProperties": false,
+        "properties": {
+          "fix": {
+            "title": "Fix",
+            "type": "string"
+          },
+          "problem": {
+            "title": "Problem",
+            "type": "string"
+          },
+          "quote": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "a verbatim excerpt of the prompt, at most 200 characters, or null",
+            "title": "Quote"
+          },
+          "severity": {
+            "enum": [
+              "high",
+              "medium",
+              "low"
+            ],
+            "title": "Severity",
+            "type": "string"
+          }
+        },
+        "required": [
+          "severity",
+          "quote",
+          "problem",
+          "fix"
+        ],
+        "title": "Issue",
         "type": "object"
       },
       "Mark": {
@@ -1402,6 +1809,55 @@
   },
   "openapi": "3.1.0",
   "paths": {
+    "/api/assist/check": {
+      "post": {
+        "description": "Accept a code before any model call; local mode needs none (\"local\").",
+        "operationId": "checkAssistCode",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AssistCheckRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AssistCheck"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Bad input, unknown resource, unreadable"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "git failed, timed out or unreachable"
+          }
+        },
+        "summary": "Checkassistcode"
+      }
+    },
     "/api/health": {
       "get": {
         "operationId": "health",
@@ -1615,6 +2071,66 @@
           }
         },
         "summary": "Getrepo"
+      }
+    },
+    "/api/repos/{repo_id}/assist": {
+      "post": {
+        "description": "Ask the model about a change or a prompt, or one follow-up on its answer.",
+        "operationId": "askAssistant",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "repo_id",
+            "required": true,
+            "schema": {
+              "title": "Repo Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AssistRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AssistAnswer"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Bad input, unknown resource, unreadable"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "git failed, timed out or unreachable"
+          }
+        },
+        "summary": "Askassistant"
       }
     },
     "/api/repos/{repo_id}/content": {

@@ -3,7 +3,14 @@ from pathlib import Path
 
 import pytest
 
-from lite_prompt.deploy_config import DeployConfig, load_config
+from lite_prompt.deploy_config import (
+    AssistConfig,
+    DeployConfig,
+    load_codes,
+    load_config,
+    parse_codes,
+    secret_env_names,
+)
 from lite_prompt.errors import SourceError
 
 EXAMPLE = """
@@ -158,7 +165,8 @@ def example_review_blocks() -> list[str]:
     example = Path(__file__).resolve().parents[3] / "deploy" / "lite-prompt.toml.example"
     lines = example.read_text().split("\n")
     start = lines.index("# [review]")
-    block = [line.removeprefix("# ") for line in lines[start:] if line.startswith("# ")]
+    end = next(i for i, line in enumerate(lines) if line.startswith("# Model assistant"))
+    block = [line.removeprefix("# ") for line in lines[start:end] if line.startswith("# ")]
     toml = [line.split("  #")[0] for line in block if re.match(r"\[[\w.]+\]$|\w+ = ", line)]
     api = toml.index("[review.models]", toml.index("[review.models]") + 1)
     head = ['[[repos]]\nsource = "o/r"']
@@ -216,3 +224,196 @@ def test_review_needs_models(tmp_path: Path) -> None:
     text = '[[repos]]\nsource = "o/r"\n[review]\nmax_calls_per_day = 5\n'
     with pytest.raises(SourceError, match=r"review\.models"):
         load_config(write(tmp_path, text))
+
+
+ASSIST = """
+[[repos]]
+source = "o/r"
+
+[assist]
+calls_per_code_per_day = 7
+[assist.models]
+backend = "gateway"
+model = "claude-sub"
+[assist.models.backends.gateway]
+type = "gateway"
+api_key_env = "LITE_PROMPT_GATEWAY_TOKEN"
+"""
+A20 = "a" * 20
+B20 = "b" * 20
+
+
+def test_assist_is_optional(tmp_path: Path) -> None:
+    assert load_config(write(tmp_path, '[[repos]]\nsource = "o/r"\n')).assist is None
+
+
+def test_assist_defaults_and_models(tmp_path: Path) -> None:
+    assist = load_config(write(tmp_path, ASSIST)).assist
+    assert assist is not None
+    assert assist.codes_env == "LITE_PROMPT_ASSIST_CODES"
+    assert assist.calls_per_code_per_day == 7
+    assert assist.calls_per_day == 100
+    assert assist.calls_per_ip_per_minute == 5
+    assert assist.bad_codes_per_ip_per_hour == 10
+    assert assist.models == {
+        "backend": "gateway",
+        "model": "claude-sub",
+        "backends": {"gateway": {"type": "gateway", "api_key_env": "LITE_PROMPT_GATEWAY_TOKEN"}},
+    }
+
+
+def test_assist_needs_models(tmp_path: Path) -> None:
+    with pytest.raises(SourceError, match=r"assist\.models"):
+        load_config(write(tmp_path, '[[repos]]\nsource = "o/r"\n[assist]\n'))
+
+
+def test_a_bad_assist_model_config_is_refused_without_echoing_values(tmp_path: Path) -> None:
+    text = (
+        '[[repos]]\nsource = "o/r"\n[assist.models]\n'
+        'backend = "ollama"\nmodel = "m"\napi_key = "sk-FAKEsecretFAKE"\n'
+    )
+    with pytest.raises(SourceError, match=r"assist\.models") as info:
+        load_config(write(tmp_path, text))
+    assert "api_key" in str(info.value)
+    assert "sk-FAKEsecretFAKE" not in str(info.value)
+
+
+def test_parse_codes_trims_spaces() -> None:
+    assert parse_codes(f"owner:{A20}, hm-1 : {B20} ") == {"owner": A20, "hm-1": B20}
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        "",
+        "   ",
+        f"Owner:{A20}",
+        f"{'n' * 33}:{A20}",
+        f":{A20}",
+        "owner:" + "a" * 19,
+        f"owner:{A20},owner:{B20}",
+        f"one:{A20},two:{A20}",
+        f"owner{A20}",
+        "owner:" + "a" * 10 + ":" + "a" * 10,
+        "owner:" + "a" * 10 + " " + "a" * 10,
+        f"owner:{A20},,hm:{B20}",
+    ],
+)
+def test_parse_codes_refuses_bad_input_naming_the_variable_not_a_code(raw: str) -> None:
+    with pytest.raises(SourceError) as info:
+        parse_codes(raw)
+    message = str(info.value)
+    assert "LITE_PROMPT_ASSIST_CODES" in message
+    assert A20 not in message
+    assert B20 not in message
+    assert "aaaaaaaaaa" not in message
+
+
+def test_load_codes_reads_the_variable_named_by_the_config() -> None:
+    config = AssistConfig(models={"backend": "ollama", "model": "m"}, codes_env="LITE_PROMPT_MY")
+    assert load_codes(config, {"LITE_PROMPT_MY": f"owner:{A20}"}) == {"owner": A20}
+
+
+@pytest.mark.parametrize(
+    "environ", [{}, {"LITE_PROMPT_ASSIST_CODES": ""}, {"LITE_PROMPT_ASSIST_CODES": "  "}]
+)
+def test_load_codes_refuses_an_unset_or_empty_variable(environ: dict[str, str]) -> None:
+    config = AssistConfig(models={"backend": "ollama", "model": "m"})
+    with pytest.raises(SourceError, match="LITE_PROMPT_ASSIST_CODES"):
+        load_codes(config, environ)
+
+
+def test_load_codes_error_never_contains_a_code() -> None:
+    config = AssistConfig(models={"backend": "ollama", "model": "m"})
+    with pytest.raises(SourceError) as info:
+        load_codes(config, {"LITE_PROMPT_ASSIST_CODES": f"Owner:{A20}"})
+    assert "LITE_PROMPT_ASSIST_CODES" in str(info.value)
+    assert A20 not in str(info.value)
+
+
+def test_the_examples_assist_block_parses(tmp_path: Path) -> None:
+    example = Path(__file__).resolve().parents[3] / "deploy" / "lite-prompt.toml.example"
+    lines = example.read_text().split("\n")
+    start = lines.index("# [assist]")
+    block = [line.removeprefix("# ") for line in lines[start:] if line.startswith("# ")]
+    toml = [line.split("  #")[0] for line in block]
+    text = "\n".join(['[[repos]]\nsource = "o/r"', *toml])
+    assist = load_config(write(tmp_path, text)).assist
+    assert assist is not None
+    assert assist.calls_per_code_per_day == 30
+    assert assist.models["backends"]["gateway"]["type"] == "gateway"
+
+
+@pytest.mark.parametrize(
+    "codes_env",
+    ["owner:owner-code-0123456789abcdef", "MY_CODES", "LITE_PROMPT_", "lite_prompt_codes", "X"],
+)
+def test_codes_env_must_be_a_lite_prompt_variable(tmp_path: Path, codes_env: str) -> None:
+    """Every LITE_PROMPT_ variable is kept from git (design §20.3), so the codes live under that
+    prefix; a refusal names the field, never what was written there (it may be a code)."""
+    text = (
+        f'[[repos]]\nsource = "o/r"\n[assist]\ncodes_env = "{codes_env}"\n'
+        '[assist.models]\nbackend = "ollama"\nmodel = "m"\n'
+    )
+    with pytest.raises(SourceError, match=r"assist\.codes_env") as info:
+        load_config(write(tmp_path, text))
+    assert repr(codes_env) not in str(info.value)  # the pattern is named, the value never
+    assert "owner-code" not in str(info.value)
+
+
+def test_codes_env_takes_any_lite_prompt_name() -> None:
+    config = AssistConfig(models={"backend": "ollama", "model": "m"}, codes_env="LITE_PROMPT_HM_2")
+    assert config.codes_env == "LITE_PROMPT_HM_2"
+
+
+def test_secret_env_names_are_every_model_key_the_config_reads(tmp_path: Path) -> None:
+    """What git must never see beyond LITE_PROMPT_*: each backend's `api_key_env` in `[review]`
+    and `[assist]`, and the key a role reads by its backend type's default."""
+    text = (
+        '[[repos]]\nsource = "o/r"\n'
+        '[review.models]\nbackend = "anthropic"\nmodel = "claude"\n'
+        '[assist.models]\nbackend = "gw"\nmodel = "m"\n'
+        '[assist.models.backends.gw]\ntype = "gateway"\napi_key_env = "MY_GATEWAY_TOKEN"\n'
+        '[assist.models.backends.spare]\ntype = "openai"\napi_key_env = "MY_SPARE_KEY"\n'
+    )
+    names = secret_env_names(load_config(write(tmp_path, text)))
+    assert names == {"ANTHROPIC_API_KEY", "MY_GATEWAY_TOKEN", "MY_SPARE_KEY"}
+    assert secret_env_names(load_config(write(tmp_path, '[[repos]]\nsource = "o/r"\n'))) == set()
+
+
+def test_parse_codes_takes_a_32_character_name() -> None:
+    assert parse_codes(f"{'n' * 32}:{A20}") == {"n" * 32: A20}
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("calls_per_code_per_day", -1),
+        ("calls_per_day", -1),
+        ("calls_per_ip_per_minute", 0),
+        ("calls_per_ip_per_minute", -1),
+        ("bad_codes_per_ip_per_hour", 0),
+        ("bad_codes_per_ip_per_hour", -1),
+    ],
+)
+def test_assist_limits_below_their_floor_are_refused(
+    tmp_path: Path, field: str, value: int
+) -> None:
+    text = (
+        f'[[repos]]\nsource = "o/r"\n[assist]\n{field} = {value}\n'
+        '[assist.models]\nbackend = "ollama"\nmodel = "m"\n'
+    )
+    with pytest.raises(SourceError, match=rf"assist\.{field}"):
+        load_config(write(tmp_path, text))
+
+
+def test_assist_daily_budgets_may_be_zero(tmp_path: Path) -> None:
+    """0 turns the assistant's calls off without removing `[assist]`; the per-address limits
+    stay at least 1."""
+    text = (
+        '[[repos]]\nsource = "o/r"\n[assist]\ncalls_per_code_per_day = 0\ncalls_per_day = 0\n'
+        '[assist.models]\nbackend = "ollama"\nmodel = "m"\n'
+    )
+    assist = load_config(write(tmp_path, text)).assist
+    assert assist is not None
+    assert (assist.calls_per_code_per_day, assist.calls_per_day) == (0, 0)

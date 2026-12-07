@@ -191,6 +191,7 @@ def test_served_info_offers_github_with_the_configured_limits(
             "max_repos": 5,
             "opens_per_ip_per_hour": 3,
         },
+        "assist": None,  # P9: no [assist] (design §20.4)
     }
 
 
@@ -788,6 +789,31 @@ def test_the_rate_limiter_remembers_a_bounded_number_of_addresses(
     for n in range(500):
         limiter.hit(f"198.51.100.{n}")
     assert len(limiter._hits) <= 50
+
+
+def test_the_rate_limiter_says_when_a_key_is_full_and_raises_the_callers_error() -> None:
+    """P9: the assistant's limiters answer 429 `assist_quota`, and its wrong-code lockout asks
+    whether an address is full before it compares a code (design §20.4)."""
+    from lite_prompt.errors import AssistQuota, RateLimited
+    from lite_prompt.visitors import RateLimiter
+
+    now = [1000.0]
+    limiter = RateLimiter(2, 60.0, message="two a minute", clock=lambda: now[0], error=AssistQuota)
+    assert not limiter.full("a")
+    limiter.hit("a")
+    assert not limiter.full("a")
+    limiter.hit("a")
+    assert limiter.full("a") and not limiter.full("b")
+    with pytest.raises(AssistQuota, match="two a minute") as err:
+        limiter.hit("a")
+    assert (err.value.status, err.value.code) == (429, "assist_quota")
+    assert limiter.full("a")  # a refused hit is not counted, and `full` counts nothing
+    now[0] += 60.5
+    assert not limiter.full("a")
+    plain = RateLimiter(1, message="one", clock=lambda: now[0])
+    plain.hit("a")
+    with pytest.raises(RateLimited):  # the default error is unchanged
+        plain.hit("a")
 
 
 # --- security review of the P8 commit -------------------------------------------------------------

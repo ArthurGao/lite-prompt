@@ -740,6 +740,25 @@ no findings. Checks: backend 796 passed, ruff, mypy, OpenAPI check; frontend typ
 9 e2e (incl. Edit → Compare → Download patch and the real-browser dialog). Open for the final review: text over the
 cap is dropped on leave (no leave guard), Edit shown on a deleted working-copy row.
 
+#### P9b — 2026-12-07, the prompt assistant on versions (§20)
+
+Built task by task (config and codes, messages and `Assistant`, routes and CLI, the panel), each reviewed before the
+next. `[assist]` reads `name:code` pairs from `LITE_PROMPT_ASSIST_CODES` (`codes_env` must be `LITE_PROMPT_…`); the
+route admits the code once, then the allow-list, then the answer store (content-addressed, before any diff is built),
+then the per-address limit, the code's and the global daily budgets, at most two calls in flight, the model call
+through lite-model role `prompt.assist`. Review findings fixed red → green: budgets refunded for billed model failures
+(a crafted prompt could bypass the daily budgets — now only unbilled failures refund); a refund after 00:00 UTC given
+to the new day; the served per-address keying untested; access codes and model keys inherited by every git
+subprocess and by `git --version` (now every `LITE_PROMPT_*` and every key variable the model configs name is
+dropped); Forget code leaving a typed code in the field; two submits in one task sending two requests; a follow-up
+running on another task's answer (Codex). After 10 wrong codes an address is refused for the hour even with a right
+code (no oracle). Close-out: /simplify (4 angles, 46 findings: one code admission per request, cache before diff, one
+model-client builder, one digest, a `_Charge` for budgets, shared tones and quote lookup; skipped with reasons:
+a second JSON store merged with the review's, generalising RateLimiter / DailyBudget); Codex: three findings — one
+fixed, two rejected (limits in process memory: `serve` is one process, recorded in §20.9; answers shared across repos
+with identical inputs: content-addressed by design). Checks: backend 953 passed, ruff, mypy, OpenAPI check; frontend
+typecheck, lint, 327 unit tests, build, 10 e2e (Review this change → follow-up).
+
 ## 16. Calls made by the designer (owner may override)
 
 - git CLI on a clone, for both entry kinds (§4); GitHub sources as partial clones in `~/.cache/lite-prompt/`.
@@ -1168,6 +1187,11 @@ api_key_env = "LITE_PROMPT_GATEWAY_TOKEN"
 - Codes: each `name` is `[a-z0-9-]{1,32}`, each code at least 20 characters; a served config with `[assist]` and no
   valid code refuses to start (the message names the variable, never a value). Names appear in logs and budgets;
   codes appear nowhere but the environment.
+- Secrets never reach git (a local repo's clean filter runs on reads): no git call inherits a `LITE_PROMPT_*`
+  variable, so `codes_env` must be one (`LITE_PROMPT_[A-Z0-9_]+`, else the config is refused naming the field,
+  never what was written there); nor the model keys of `[review]` / `[assist]` under whatever names they have
+  (each backend's `api_key_env`, and the backend type's default such as `ANTHROPIC_API_KEY`), which the start
+  names to `git.py` before any git call (P9b close-out, 2026-12-07).
 - Budgets reset at 00:00 UTC; kept under `<cache>/assist/budget.json` with an `fcntl` lock, as the review's budget.
   A cache hit (§20.6) costs nothing.
 
@@ -1179,10 +1203,11 @@ api_key_env = "LITE_PROMPT_GATEWAY_TOKEN"
   it counts against `bad_codes_per_ip_per_hour` (over it → 429 for the hour).
 - `POST /api/repos/{repo_id}/assist` → `AssistAnswer`. Body:
   - `code` (served mode; ignored locally),
-  - `task`: `"review_change"` with `at, left_path, left_rev, right_path, right_rev` (the same allow-list as `/diff`,
-    §13), or `"improve"` with `at, path, rev` (as `/content`),
-  - `follow_up`: optional `{answer_id, question}` (question ≤ 1 000 characters): the follow-up to an earlier answer
-    on the same task and versions.
+  - `task`: `"review_change"` with `at`, `left` and `right` sides (`{path, rev}`, the same allow-list as `/diff`,
+    §13), or `"improve"` with `at` and a `target` side (as `/content`); since P9c a side may be a draft
+    `{path, text}` (§21.3, at most one),
+  - `follow_up`: optional `{answer_id, question}` (question 1–1 000 characters): the follow-up to an earlier answer
+    on the same task (a different task → 400 `bad_request`); on a draft answer `{first_answer, question}` (§21.6).
 - `AssistAnswer`: `{answer_id, task, cached: bool, truncated: [what was cut], model: {id, backend}, remaining_today,
   result}`, where `result` is the structured answer (§20.5) for a button and `{text}` for a follow-up.
 - Errors, fixed messages (§12): 404 `assist_disabled` (no `[assist]`); 403 `assist_code_invalid`; 429
@@ -1229,7 +1254,10 @@ A follow-up uses `text()`, capped at 4 000 characters shown.
   spent — in a demo, everyone sees the same answer. The record also holds the request's data block, so a follow-up
   rebuilds nothing from git. Follow-ups are not cached.
 - Order of checks on a request: `[assist]` present → code valid → allow-list (at / path / rev) → cache hit (return)
-  → IP limit → code's daily budget → global daily budget → busy → model call. A failed call refunds its budget.
+  → IP limit → code's daily budget → global daily budget → busy → model call. A failed call refunds its budgets
+  only when nothing was billed (a transport failure, or a refusal before the call); a model that answered but whose
+  answer was refused, cut or off-schema keeps every budget it took spent and still returns 502 (found in the P9b
+  review: refunding those let a crafted prompt bypass the daily budgets).
 - The single follow-up is a page rule; the server does not count follow-ups per answer (the budgets bound the cost,
   and a follow-up never grows its context).
 
@@ -1253,6 +1281,10 @@ A follow-up uses `text()`, capped at 4 000 characters shown.
 | **P9** | `[assist]` config, `assist.py` (messages, caps), the routes, codes, budgets, answer cache, `/api/info`; the panel on the compare page and the content view; demo config and `.env` names in `deploy/` (deploying is an owner-approved step) | `FakeModel` only: a served request without / with a wrong code → 403 and no model call; wrong codes → 429 after the limit; per-code, global and per-IP limits → 429 then allowed after reset (clock injected); a cache hit spends nothing; a failed call refunds; a bad `at` / path / rev → 404 before the code's budget is touched; messages: the data block carries subjects, diff and variables, caps cut and report `truncated`, prompt text with "ignore previous instructions" stays inside the data block; no code in any log line (caplog) or response; served config with `[assist]` and no codes refuses to start; local mode needs no code; frontend: code entry, answer rendering as text (an answer containing `<img>` renders as text), one follow-up then closed, quota error shown; e2e on the fixture backend with a fake model: Review this change → verdict and an issue → follow-up → input closed |
 
 ### 20.9 Calls made by the designer (owner may override)
+
+- **One process per cache directory**: the wrong-code lockout and the per-address limit live in the serving
+  process's memory (daily budgets are files under a lock); `liteprompt serve` runs one process, and a deployment must
+  not run several over one cache directory (Codex, P9b: accepted as a constraint, not built).
 
 - **Body size**: the guard's 4 KB cap on a POST body (§13.2) becomes 512 KB for `/assist` and `/draft/*` only (a draft
   side, §21.3); every other POST keeps 4 KB.

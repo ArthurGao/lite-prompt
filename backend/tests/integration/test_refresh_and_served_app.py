@@ -131,6 +131,7 @@ def test_local_info_offers_github_and_local_paths() -> None:
         "can_open": True,
         "open_kinds": ["github", "local"],
         "limits": None,
+        "assist": None,  # P9: no [assist] (design §20.4)
     }
 
 

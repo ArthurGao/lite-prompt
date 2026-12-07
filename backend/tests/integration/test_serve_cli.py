@@ -13,12 +13,14 @@ import pytest
 from typer.main import get_command
 from typer.testing import CliRunner
 
+from lite_prompt.assistant import Assistant, build_assistant
 from lite_prompt.cli import app
 from lite_prompt.deploy_config import DeployConfig
 from lite_prompt.errors import SourceError
 from lite_prompt.review import Reviewer, build_reviewer
 from lite_prompt.server.run import TimedRefresh, served_settings
 from lite_prompt.sources import Repos
+from tests.fakes import recording_git
 from tests.remotes import advance, age, clone_dir, settings_for
 from tests.repo_builder import RepoBuilder
 
@@ -288,6 +290,20 @@ def test_no_review_config_imports_no_lite_model(tmp_path: Path) -> None:
     assert run.returncode == 0, run.stderr
 
 
+def test_no_assist_config_imports_no_lite_model(tmp_path: Path) -> None:
+    """Nor does a config without `[assist]` (design §20.3), in either mode."""
+    path = config(tmp_path, '[[repos]]\nsource = "o/r"\n')
+    code = (
+        "import sys; from pathlib import Path; import lite_prompt.cli as cli; "
+        f"settings = cli.load_config(Path({path!r})); "
+        "assert cli._assistant(settings, served=False) is None; "
+        "assert cli._assistant(settings, served=True) is None; "
+        "assert not [m for m in sys.modules if m.startswith(('lite_model', 'openai'))]"
+    )
+    run = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=60)
+    assert run.returncode == 0, run.stderr
+
+
 def test_the_timed_refresh_runs_its_after_pass_at_start_and_after_each_tick() -> None:
     """Served mode's review pass (design §18.3) runs when the refresh thread starts — long before
     the first timed fetch — then after each one; an error in it does not stop the refresh."""
@@ -312,3 +328,130 @@ def test_the_timed_refresh_runs_its_after_pass_at_start_and_after_each_tick() ->
     ticked.tick()
     ticked._after()  # after a tick, as _run does; the error is logged, not raised
     assert calls == ["pass", "pass"]
+
+
+# The assistant's config (design §20.3). Its model forbids the subscription and paid channels, as
+# the review's above: even a mistake could not reach a model.
+ASSIST_LOCAL = """
+[assist]
+calls_per_day = 9
+[assist.models]
+backend = "ollama"
+model = "qwen3:8b"
+forbid_channels = ["subscription", "api"]
+"""
+CODES = "owner:owner-code-0123456789abcdef,hm:hiring-code-ABCDEFGHIJ0123"
+
+
+@pytest.mark.parametrize(
+    "codes", [None, "", "owner:short-code", "Owner:owner-code-0123456789abcdef"]
+)
+def test_serve_refuses_assist_without_valid_codes(
+    tmp_path: Path,
+    static: Path,
+    remote_env: object,
+    monkeypatch: pytest.MonkeyPatch,
+    codes: str | None,
+) -> None:
+    """A served config with `[assist]` and no valid code refuses to start; the message names
+    the variable, never a value."""
+    monkeypatch.setenv("LITE_PROMPT_PROXY_SECRET", PROXY)
+    if codes is None:
+        monkeypatch.delenv("LITE_PROMPT_ASSIST_CODES", raising=False)
+    else:
+        monkeypatch.setenv("LITE_PROMPT_ASSIST_CODES", codes)
+    code, output = serve_check(tmp_path, static, SERVED + ASSIST_LOCAL)
+    assert code == 2
+    assert "LITE_PROMPT_ASSIST_CODES is not usable" in output
+    assert "owner-code" not in output and "short-code" not in output
+    assert not (tmp_path / "cache").exists()  # refused before cloning anything
+
+
+def test_serve_builds_the_assistant_with_codes_under_the_cache_dir(
+    tmp_path: Path, static: Path, remote_env: object, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from lite_prompt import cli
+
+    monkeypatch.setenv("LITE_PROMPT_PROXY_SECRET", PROXY)
+    monkeypatch.setenv("LITE_PROMPT_ASSIST_CODES", CODES)
+    built: list[Assistant] = []
+
+    def recording(*args: Any, **kwargs: Any) -> Assistant:
+        built.append(build_assistant(*args, **kwargs))
+        return built[-1]
+
+    monkeypatch.setattr(cli, "build_assistant", recording)
+    code, output = serve_check(tmp_path, static, SERVED + ASSIST_LOCAL)
+    assert code == 0, output
+    [assistant] = built
+    assert assistant.model_id == "ollama:qwen3:8b"
+    assert assistant.needs_code is True
+    assert assistant.check("hiring-code-ABCDEFGHIJ0123", "203.0.113.7") == ("hm", 9)
+    assert assistant._budget.path == tmp_path / "cache" / "assist" / "budget.json"
+
+
+def test_view_builds_the_assistant_without_reading_codes(
+    tmp_path: Path, static: Path, remote_env: object, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Local mode never reads codes: an unusable variable does not stop `view`."""
+    from lite_prompt import cli
+
+    monkeypatch.setenv("LITE_PROMPT_ASSIST_CODES", "not usable")
+    built: list[Assistant] = []
+
+    def recording(*args: Any, **kwargs: Any) -> Assistant:
+        built.append(build_assistant(*args, **kwargs))
+        return built[-1]
+
+    monkeypatch.setattr(cli, "build_assistant", recording)
+    text = '[[repos]]\nsource = "owner/lite-rag"\n' + ASSIST_LOCAL
+    result = runner.invoke(
+        app, ["view", "--config", config(tmp_path, text), "--check", "--static", str(static)]
+    )
+    assert result.exit_code == 0, result.output
+    [assistant] = built
+    assert assistant.needs_code is False
+    assert assistant.check(None, "127.0.0.1") == ("local", 9)
+
+
+def test_view_refuses_a_bad_assist_config(tmp_path: Path, static: Path, remote_env: object) -> None:
+    text = '[[repos]]\nsource = "owner/lite-rag"\n' + ASSIST_LOCAL.replace("ollama", "olama", 1)
+    result = runner.invoke(
+        app, ["view", "--config", config(tmp_path, text), "--check", "--static", str(static)]
+    )
+    assert result.exit_code == 2
+    assert "the [assist] model config cannot be used" in result.output
+    assert "unknown backend 'olama'" in result.output
+    assert not (tmp_path / "cache").exists()  # refused before cloning anything
+
+
+def test_a_model_key_under_any_name_never_reaches_git(
+    tmp_path: Path, static: Path, remote_env: object, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Design §20.3: the keys `[review]` / `[assist]` name (`api_key_env`) are kept from every
+    git call, as LITE_PROMPT_* are: a local repo's clean filter would see them otherwise."""
+    from lite_prompt import git
+
+    monkeypatch.setattr(git, "_HIDDEN", frozenset())  # restored after the test
+    envs = tmp_path / "git-env.log"
+    exe, calls = recording_git(tmp_path, f'env >> "{envs}"')
+    monkeypatch.setenv("LITE_PROMPT_GIT", exe)
+    monkeypatch.setenv("MY_GATEWAY_TOKEN", "gateway-FAKE-0123")
+    monkeypatch.setenv("MY_REVIEW_KEY", "review-FAKE-0123")
+    keyed = '\n[{section}.models.backends.local]\ntype = "ollama"\napi_key_env = "{env}"\n'
+    text = (
+        '[[repos]]\nsource = "owner/lite-rag"\n'
+        + REVIEW_LOCAL.replace('backend = "ollama"', 'backend = "local"')
+        + keyed.format(section="review", env="MY_REVIEW_KEY")
+        + ASSIST_LOCAL.replace('backend = "ollama"', 'backend = "local"')
+        + keyed.format(section="assist", env="MY_GATEWAY_TOKEN")
+    )
+    result = runner.invoke(
+        app, ["view", "--config", config(tmp_path, text), "--check", "--static", str(static)]
+    )
+    assert result.exit_code == 0, result.output
+    assert "clone" in calls.read_text()  # git ran, with the environment logged
+    logged = envs.read_text()
+    assert "PATH=" in logged
+    for name, value in (("MY_GATEWAY_TOKEN", "gateway-FAKE"), ("MY_REVIEW_KEY", "review-FAKE")):
+        assert name not in logged and value not in logged

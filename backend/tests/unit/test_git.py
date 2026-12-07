@@ -3,8 +3,9 @@ from pathlib import Path
 
 import pytest
 
+from lite_prompt import git as git_module
 from lite_prompt.errors import GitError, GitMissing, GitTimeout
-from lite_prompt.git import GIT_ENV, Git, ensure_git
+from lite_prompt.git import GIT_ENV, Git, ensure_git, hide_from_git
 from tests.fakes import fake_git
 from tests.repo_builder import RepoBuilder
 
@@ -127,6 +128,32 @@ def test_secrets_are_not_inherited(tmp_path: Path, monkeypatch: pytest.MonkeyPat
     out = Git(tmp_path, executable=fake_git(tmp_path, "envgit", "env")).run("status")
     assert "LITE_PROMPT_" not in out
     assert "tok-FAKE" not in out and "proxy-FAKE" not in out
+
+
+def test_no_lite_prompt_variable_is_inherited(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Nor the assistant's codes or a model key (design §20.3), nor any other LITE_PROMPT_
+    variable: git needs none of them."""
+    monkeypatch.setenv("LITE_PROMPT_ASSIST_CODES", "owner:codes-FAKE-0123456789")
+    monkeypatch.setenv("LITE_PROMPT_GATEWAY_TOKEN", "gateway-FAKE")
+    out = Git(tmp_path, executable=fake_git(tmp_path, "envgit", "env")).run("status")
+    assert "codes-FAKE" not in out and "gateway-FAKE" not in out
+    assert [line for line in out.splitlines() if line.startswith("LITE_PROMPT_")] == []
+
+
+def test_a_variable_named_at_start_is_not_inherited(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A model key under any name the deploy config gives it (`api_key_env`, design §20.3)
+    never reaches git once the start names it; other variables still do."""
+    monkeypatch.setattr(git_module, "_HIDDEN", frozenset())  # restored after the test
+    monkeypatch.setenv("MY_GATEWAY_TOKEN", "gateway-FAKE")
+    monkeypatch.setenv("MY_OTHER_SETTING", "kept-FAKE")
+    hide_from_git(["MY_GATEWAY_TOKEN"])
+    out = Git(tmp_path, executable=fake_git(tmp_path, "envgit", "env")).run("status")
+    assert "gateway-FAKE" not in out and "MY_GATEWAY_TOKEN" not in out
+    assert "MY_OTHER_SETTING=kept-FAKE" in out
 
 
 def test_extra_env_is_added_last(tmp_path: Path) -> None:

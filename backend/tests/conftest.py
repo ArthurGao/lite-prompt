@@ -1,6 +1,7 @@
 """Every test runs with an empty git configuration of its own, so the owner's ~/.gitconfig
 (aliases, pagers, signing, default branch) never changes what git prints or does (backend
-AGENTS.md rule 3). Shared fixtures: a one-commit repo and a stand-in frontend build."""
+AGENTS.md rule 3), and no GitHub source reaches the network. Shared fixtures: a one-commit
+repo and a stand-in frontend build."""
 
 from pathlib import Path
 
@@ -33,6 +34,15 @@ def no_tokenizer_download(monkeypatch: pytest.MonkeyPatch) -> None:
     encoding, and tests never touch the network (AGENTS.md rule 8). tests/unit/test_tokens.py
     covers the real counter with the download blocked."""
     monkeypatch.setattr("lite_prompt.tokens.default_counter", FakeCounter)
+
+
+@pytest.fixture(autouse=True)
+def no_github(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """No test can reach github.com (AGENTS.md rule 8): GitHub sources resolve under a
+    `file://` directory that does not exist, so a clone a test did not plan fails at once,
+    locally. A test that serves bare repos sets its own base afterwards (`remote_env`,
+    `settings_for`), and one that checks the default deletes the variable."""
+    monkeypatch.setenv("LITE_PROMPT_GITHUB_BASE", f"file://{tmp_path / 'no-github'}")
 
 
 @pytest.fixture

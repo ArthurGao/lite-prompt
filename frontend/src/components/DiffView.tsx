@@ -85,10 +85,15 @@ function LineText({ line }: { line: DiffLine }) {
 const LINE_WASH = { equal: '', delete: 'bg-del-line', insert: 'bg-ins-line' } as const
 const SR_PREFIX = { equal: '', delete: 'removed: ', insert: 'added: ' } as const
 
+/** A line's `data-line`: its kind and numbers, the same in both layouts. */
+export function lineId(line: DiffLine): string {
+  return `${line.kind}:${line.left_no ?? ''}:${line.right_no ?? ''}`
+}
+
 /** The attributes every rendered line carries, so both layouts can be compared line for line. */
 function lineAttrs(line: DiffLine) {
   return {
-    'data-line': `${line.kind}:${line.left_no ?? ''}:${line.right_no ?? ''}`,
+    'data-line': lineId(line),
     'data-kind': line.kind,
     ...(line.whitespace_only
       ? { 'data-whitespace-only': 'true', title: 'whitespace-only change' }

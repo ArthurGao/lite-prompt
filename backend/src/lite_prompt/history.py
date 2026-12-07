@@ -18,6 +18,7 @@ list is built, so a verdict that lands later shows without rebuilding the index.
 """
 
 import hashlib
+import json
 import logging
 import os
 import re
@@ -32,6 +33,7 @@ from pathlib import Path
 from typing import Literal
 
 from lite_prompt import template
+from lite_prompt.assist import MAX_DIFF, ChangeInput, ImproveInput, unified_text
 from lite_prompt.code import Candidate, Scored
 from lite_prompt.code.identity import (
     DefaultScanner,
@@ -69,7 +71,7 @@ from lite_prompt.discovery import Discovered, discover
 from lite_prompt.drafts import make_patch
 from lite_prompt.errors import BadDraft, NotAFile, NotFound, NotText, TooLarge
 from lite_prompt.git import Git, LogCommit, TagRef, WorktreeState
-from lite_prompt.review import Reviewer, ReviewItem, review_item, source_lines
+from lite_prompt.review import Reviewer, ReviewItem, context_lines, review_item, source_lines
 from lite_prompt.sources import Snapshot
 from lite_prompt.tokens import Counter
 
@@ -84,6 +86,7 @@ CACHE_SCAN_CHARS = 64 * 1024 * 1024  # candidate text kept in the scan cache, al
 CONTEXT_LINES = 10  # code shown above and below a prompt found in code (design §18.5)
 CONFIRMED = "config: confirmed in .lite-prompt.toml"
 REVIEW_PENDING = "model: review pending"
+ASSIST_CONTEXT = 3  # lines of context in the diff the assistant is shown
 
 
 @dataclass(frozen=True)
@@ -290,6 +293,7 @@ class _Indexed:
     discovered: Discovered
     histories: dict[str, PromptHistory]  # by id at the snapshot (a prompt file's id: its path)
     by_rev: dict[tuple[str, str], VersionRecord]  # (id at that version, sha)
+    owners: dict[tuple[str, str], str]  # the same key -> the prompt's id at the snapshot
     code: dict[str, CodePrompt] = field(default_factory=dict)  # by id at the snapshot
     # the uncertain prompts in code as the model review sees them, by id; empty without a reviewer
     reviews: dict[str, ReviewItem] = field(default_factory=dict)
@@ -438,7 +442,8 @@ def _index(snapshot: Snapshot, scans: Scans) -> _Indexed:
 
     apply_marks(git, sha, commits, histories, discovered.config.tag_pattern, text_differs)
     by_rev = {(v.prompt_id, v.sha): v for h in histories.values() for v in h.versions}
-    return _Indexed(discovered, histories, by_rev, found)
+    owners = {(v.prompt_id, v.sha): pid for pid, h in histories.items() for v in h.versions}
+    return _Indexed(discovered, histories, by_rev, owners, found)
 
 
 def _review_items(
@@ -915,6 +920,62 @@ class History:
             raise NotAFile(f"{base.path!r} is a prompt in code: its draft has no patch")
         return make_patch(path, version.text, text)
 
+    # --- the assistant's inputs (design §20.5): each side goes through `content`, so the
+    # allow-list runs before anything is read, and before the route touches any budget. Each
+    # returns the parts that name the input for the answer store (`assist.answer_id`), and the
+    # input itself to build on a miss only: the diff is never computed for a stored answer.
+
+    def change_input(
+        self, snapshot: Snapshot, left: Side, right: Side
+    ) -> tuple[list[str], Callable[[], ChangeInput]]:
+        """A change for `review_change`: both texts, their diff, variables and tokens, the
+        subjects of the versions between them, the code around the right side. Its parts: each
+        side's identity, the subjects, the code context."""
+        a = self.content(snapshot, left.path, left.rev)
+        b = self.content(snapshot, right.path, right.rev)
+        subjects = self._subjects(snapshot, left, right)
+        code = _code_text(b.code_context)
+
+        def build() -> ChangeInput:
+            diff = diff_texts(a.text, b.text, context=ASSIST_CONTEXT)  # no Diff model built
+            return ChangeInput(
+                left_text=a.text,
+                right_text=b.text,
+                diff_text=unified_text(diff, MAX_DIFF),
+                subjects=subjects,
+                variables=template.compare(a.variables, b.variables),
+                tokens=TokenDelta(left=a.tokens, right=b.tokens),
+                code_context=code,
+            )
+
+        return [_identity(a), _identity(b), json.dumps(subjects), code or ""], build
+
+    def improve_input(
+        self, snapshot: Snapshot, side: Side
+    ) -> tuple[list[str], Callable[[], ImproveInput]]:
+        """One version for `improve`: its text, variables, tokens, the code around it."""
+        read = self.content(snapshot, side.path, side.rev)
+        code = _code_text(read.code_context)
+        return [_identity(read), code or ""], lambda: ImproveInput(
+            read.text, read.variables, read.tokens, code
+        )
+
+    def _subjects(self, snapshot: Snapshot, left: Side, right: Side) -> list[str]:
+        """The subjects of the prompt's versions after `left` up to `right`, oldest first: only
+        when both are commits of one prompt and left is the older (design §20.9); else none."""
+        if WORKTREE in (left.rev, right.rev):
+            return []
+        old = self._version(snapshot, left.path, left.rev)
+        new = self._version(snapshot, right.path, right.rev)
+        if old.pos <= new.pos:  # pos 0 is the snapshot: left is not older
+            return []
+        indexed = self._indexed(snapshot)
+        owner = indexed.owners[(old.prompt_id, old.sha)]
+        if indexed.owners[(new.prompt_id, new.sha)] != owner:
+            return []  # two different prompts
+        between = [v for v in indexed.histories[owner].versions if new.pos <= v.pos < old.pos]
+        return [v.subject for v in reversed(between)]
+
     def _draft_read(self, path: str, text: str) -> _Read:
         """A draft read as its label names it: a prompt in code's id (`path#symbol`, as an edit
         of one is labelled) reads placeholders, as that prompt's content does."""
@@ -943,6 +1004,26 @@ def _compared(
         variables=template.compare(a.variables, b.variables),
         tokens=TokenDelta(left=a.tokens, right=b.tokens),
     )
+
+
+def _identity(read: Content) -> str:
+    """What names a side's text for the answer store: a prompt file version's blob; else (the
+    working copy, which has no blob, or a prompt in code, whose blob is its whole file's) the
+    sha256 of the text itself."""
+    if read.blob is not None and read.code_context is None:
+        return read.blob
+    return "text:" + hashlib.sha256(read.text.encode()).hexdigest()
+
+
+def _code_text(context: CodeContext | None) -> str | None:
+    """The code around a prompt in code as the model is shown it (`review.context_of`: the
+    string's first and last line with up to 9 lines either side), from the lines its Content
+    carries (10 either side)."""
+    if context is None:
+        return None
+    first = context.string_first - context.first_line + 1
+    last = context.string_last - context.first_line + 1
+    return context_lines(context.lines, first, last)
 
 
 def _worktree_name(raw: bytes) -> str:

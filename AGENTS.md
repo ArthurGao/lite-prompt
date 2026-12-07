@@ -5,8 +5,10 @@ lite-prompt is a **read-only viewer for the AI prompts kept in a git repository*
 written as strings in C# / Python / TS / JS code), reads their history
 from git, and serves a local page that lists prompts, shows each one's versions (one per change that reached the
 main line, with release tags), and diffs any two versions with word-level highlights, template-variable changes and
-a token estimate. It never writes to the user's repository. Its only model call (P7b, optional) is a review of
-uncertain prompts in code, through lite-model, when an index is built — never because of a visitor's request alone.
+a token estimate. It never writes to the user's repository. It calls a model, through lite-model, in two places
+only: the review of uncertain prompts in code when an index is built (P7b), and the prompt assistant (P9, design §20)
+— in served mode only for a request carrying a valid access code, within fixed daily budgets. Visitors can also edit
+drafts (P9, §21) that live only in their browser.
 
 This file is the shared guide for every coding agent (a local, untracked `CLAUDE.md` may import it). `backend/` and `frontend/` each have
 their own guide that adds folder-specific rules.
@@ -77,8 +79,8 @@ and release.
     never in the image, the repo or a log), the image builds for linux/arm64.
 8. **Tests never touch the network.** History tests build throwaway repos under `tmp_path` with real `git`; clone
    tests clone a local bare repo through `LITE_PROMPT_GITHUB_BASE`; token tests use the fake counter; code-prompt
-   history tests use the fake scanner (`tests/fake_scanner.py`), scanner tests the real one on snippets. No model
-   calls anywhere until P7b, and then only through lite-model's `FakeModel` in tests.
+   history tests use the fake scanner (`tests/fake_scanner.py`), scanner tests the real one on snippets. Model calls
+   (the P7b review, the P9 assistant) only through lite-model's `FakeModel` in tests.
 9. **No customer material, real names or keys** in fixtures. Fixture repos use made-up prompts and authors.
 10. **Dependencies**: lite-prompt is an app, not a library: exact pins in `uv.lock` / `pnpm-lock.yaml`, every run
     uses `uv sync --locked` / `pnpm install --frozen-lockfile`. Verify third-party APIs (FastAPI, Jinja2 `meta`,
