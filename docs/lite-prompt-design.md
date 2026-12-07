@@ -1201,7 +1201,8 @@ A follow-up uses `text()`, capped at 4 000 characters shown.
 
 ### 20.6 Cache and budgets
 
-- A button's answer is stored under `<cache>/assist/answers/<answer_id>.json`; `answer_id` = sha256 of (task, the
+- A button's answer on versions only (never on a draft, §21.6) is stored under
+  `<cache>/assist/answers/<answer_id>.json`; `answer_id` = sha256 of (task, the
   blobs of both sides or the one side, the subjects, the code context, the assistant's prompt version, the model id).
   The same button on the same versions returns the stored answer (`cached: true`) with no model call and no budget
   spent — in a demo, everyone sees the same answer. The record also holds the request's data block, so a follow-up
@@ -1334,3 +1335,22 @@ P9 covers §20 and §21, built as three vertical slices, each with its tests and
 | **P9a Drafts** | §21.2–21.4 without the assistant: storage, editor, Draft row, draft diff / analyze / patch | pure tests: draft vs version diff equals `GET /diff` on the same texts; patch applies with `git apply --check` to a fixture repo (edit and new file), a path with `..` → 400, a code prompt → 400 `not_a_file`; body cap 512 KB on `/draft/*` only (a 5 KB POST elsewhere → 413); a draft request writes nothing (cache dir listing unchanged); frontend: draft saved and restored after reload, Discard through the dialog, 100 000-character cap, base-gone notice; e2e: Edit → change a word → Compare with base shows the word highlight → Download patch |
 | **P9b Assistant** | §20 on versions | §20.8's list |
 | **P9c Together** | assistant on drafts, Use as draft | a draft side in `/assist` (answer_id hashes text, the allow-list still checks the known side); Use as draft replaces the text after the dialog; e2e: Suggest improvements → Use as draft → Review this change → verdict |
+
+### 21.6 Calls made by the designer (owner may override)
+
+- **Assistant answers on a draft are not stored** (keeps §21.1's "draft text never on the server's disk"; the answer
+  quotes and rewrites the draft, so storing only the answer would store the draft too). §20.6's cache covers
+  answers whose sides are all versions. A follow-up on a draft answer resends the draft (`{text, path}`) and the
+  first answer (`first_answer`, the structured result, ≤ 20 000 characters as JSON); the known side, if any, goes
+  through the allow-list again. Its order of checks: code → allow-list → IP / code / day budgets → busy → model call.
+- **At most one side of a compare is a draft**; the other is a known version. A request with two draft sides is 400
+  `bad_request`. 100 000 characters of 4-byte text plus the other side's path and the first answer stay under the
+  512 KB body cap, so the character cap always speaks first (400 `draft_too_large`, never 413).
+- **Use as draft** puts the rewrite into the draft of the prompt it was written for: for `improve`, the prompt shown
+  (or the draft itself); for `review_change`, the **right** side (the system prompt says the rewrite is an improved
+  right side). Right a version → that prompt's draft, base = that version; right a draft → that draft. An existing
+  draft with edits is replaced only after the in-app dialog.
+- **New-prompt drafts** get the editor, Suggest improvements, Copy / Download and a new-file patch; they are not a
+  compare side (the compare page picks sides among known prompts). Review this change works on edit drafts only.
+- **A draft may start from the working copy** (local mode): its base is `{path, rev: "WORKTREE", number: null}`,
+  shown as "working copy"; its patch is made against the working copy's text.
