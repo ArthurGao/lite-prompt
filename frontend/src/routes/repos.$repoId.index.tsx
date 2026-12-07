@@ -1,6 +1,7 @@
 import { useQuery } from '@tanstack/react-query'
 import { createFileRoute, useNavigate } from '@tanstack/react-router'
-import type { Version } from '@/client/types.gen'
+import type { PromptSummary, Version } from '@/client/types.gen'
+import { CodeAround, ConfidenceChip, DetectedLabel, LanguageBadge, ReasonChips } from '@/components/CodePrompt'
 import { ContentError, PromptText } from '@/components/PromptText'
 import { PromptsPane } from '@/components/PromptsPane'
 import { TokenEstimate } from '@/components/TokenEstimate'
@@ -10,10 +11,12 @@ import { LoadError, Loading, MarkChip, WorktreeBadge } from '@/components/ui'
 import { versionLabel, versionSha } from '@/lib/format'
 import { useNextPreviousKeys } from '@/lib/keys'
 import { contentQuery, promptsQuery, versionsQuery } from '@/lib/queries'
-import { optionalString } from '@/lib/search'
+import { fullSymbol, isCode, isUncertain } from '@/lib/prompts'
+import { optionalString, uncertainFlag } from '@/lib/search'
 import { useSnapshot } from '@/lib/snapshot'
 
-type RepoPageSearch = { path?: string; rev?: string; left?: string; right?: string }
+/** `path` holds the prompt's id (design §18.4); `uncertain=1` lists uncertain code prompts. */
+type RepoPageSearch = { path?: string; rev?: string; left?: string; right?: string; uncertain?: 1 }
 
 /**
  * The repo page: prompts · versions · content (design §14). The selected prompt, version and the
@@ -26,6 +29,7 @@ export const Route = createFileRoute('/repos/$repoId/')({
     rev: optionalString(search.rev),
     left: optionalString(search.left),
     right: optionalString(search.right),
+    uncertain: uncertainFlag(search.uncertain),
   }),
   component: RepoPage,
 })
@@ -44,8 +48,11 @@ function RepoPage() {
   const navigate = useNavigate({ from: Route.fullPath })
 
   const prompts = useQuery(promptsQuery(repoId, at))
-  const path = search.path ?? prompts.data?.prompts[0]?.path
-  const versions = useQuery(versionsQuery(repoId, at, path))
+  const showUncertain = search.uncertain === 1
+  const promptList = prompts.data?.prompts ?? []
+  const id = search.path ?? promptList.find((p) => showUncertain || !isUncertain(p))?.id
+  const prompt = promptList.find((p) => p.id === id)
+  const versions = useQuery(versionsQuery(repoId, at, id))
   const list = versions.data?.versions ?? []
   const selected = search.rev ? list.find((v) => v.rev === search.rev) : list[0]
   const right = search.right ?? (selected?.kind === 'deleted' ? undefined : selected?.rev)
@@ -84,14 +91,25 @@ function RepoPage() {
         ) : prompts.isError ? (
           <LoadError what="prompts" error={prompts.error} />
         ) : (
-          <PromptsPane repoId={repoId} list={prompts.data} selectedPath={path} />
+          <PromptsPane
+            repoId={repoId}
+            list={prompts.data}
+            selectedId={id}
+            showUncertain={showUncertain}
+            onToggleUncertain={() =>
+              void navigate({
+                search: (prev) => ({ ...prev, uncertain: showUncertain ? undefined : (1 as const) }),
+                replace: true,
+              })
+            }
+          />
         )}
       </nav>
       <section
         aria-label="Versions"
         className="max-h-80 flex-none overflow-y-auto border-b border-rule bg-surface py-2.5 md:max-h-none md:w-[270px] md:border-r md:border-b-0"
       >
-        {path === undefined ? (
+        {id === undefined ? (
           prompts.isSuccess && <p className="px-3.5 text-muted">No prompt selected.</p>
         ) : versions.isPending ? (
           <Loading what="versions" />
@@ -109,39 +127,79 @@ function RepoPage() {
         )}
       </section>
       <section aria-label="Version" className="min-w-0 flex-1 overflow-y-auto px-4.5 py-3.5">
-        {path !== undefined && versions.isSuccess && (
-          <VersionContent repoId={repoId} at={at} path={path} version={selected} rev={search.rev} />
+        {id !== undefined && versions.isSuccess && (
+          <VersionContent
+            repoId={repoId}
+            at={at}
+            id={id}
+            prompt={prompt}
+            version={selected}
+            rev={search.rev}
+          />
         )}
       </section>
     </div>
   )
 }
 
+/**
+ * Where a code prompt is (design §18.5): language, `path:line` at the shown version (the code
+ * context's line when it has one), score, how it was found, and the reasons behind it.
+ */
+function CodePlace({ prompt, path, line }: { prompt: PromptSummary; path: string; line: number | null }) {
+  return (
+    <>
+      <div data-testid="code-place" className="flex flex-wrap items-center gap-2">
+        <LanguageBadge language={prompt.language} />
+        <span className="mono text-ink-2 break-all">
+          {path}
+          {line != null && `:${line}`}
+        </span>
+        <ConfidenceChip confidence={prompt.confidence} />
+        <DetectedLabel detectedBy={prompt.detected_by} />
+      </div>
+      <ReasonChips reasons={prompt.reasons ?? []} />
+    </>
+  )
+}
+
 function VersionContent({
   repoId,
   at,
-  path,
+  id,
+  prompt,
   version,
   rev,
 }: {
   repoId: string
   at: string
-  path: string
+  id: string
+  prompt: PromptSummary | undefined
   version: Version | undefined
   rev: string | undefined
 }) {
   const readable = version !== undefined && version.kind !== 'deleted'
   const content = useQuery({
-    ...contentQuery(repoId, at, path, version?.rev ?? ''),
+    ...contentQuery(repoId, at, id, version?.rev ?? ''),
     enabled: readable,
   })
+  const code = prompt !== undefined && isCode(prompt) ? prompt : undefined
+  const title = code ? fullSymbol(code) : id
+  const context = content.data?.code_context ?? null
   return (
     <div className="flex flex-col gap-2.5">
       <div className="flex flex-wrap items-center gap-2.5">
-        <h1 className="mono m-0 text-[15px] font-semibold break-all">{path}</h1>
+        <h1 className="mono m-0 text-[15px] font-semibold break-all">{title}</h1>
         {version?.kind === 'worktree' && <WorktreeBadge />}
         {version?.kind === 'deleted' && <WorktreeBadge>deleted in working copy</WorktreeBadge>}
       </div>
+      {code && (
+        <CodePlace
+          prompt={code}
+          path={version?.path ?? code.path}
+          line={context?.string_first ?? code.line ?? null}
+        />
+      )}
       {version === undefined ? (
         <p role="alert" className="text-del-text">
           {rev ? `Version ${rev} is not in this prompt’s history at this snapshot.` : 'This prompt has no versions.'}
@@ -173,7 +231,10 @@ function VersionContent({
           ) : content.isError ? (
             <ContentError error={content.error} />
           ) : (
-            <PromptText content={content.data} />
+            <>
+              <PromptText content={content.data} label={title} markPlaceholders={code !== undefined} />
+              {context && <CodeAround context={context} />}
+            </>
           )}
         </>
       )}

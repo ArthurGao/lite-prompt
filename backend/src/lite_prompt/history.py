@@ -4,22 +4,43 @@ per snapshot (LRU); the working copy is asked on each request, since it changes 
 
 A request's `path` / `rev` are checked against the snapshot's own index before git sees anything
 derived from them (design §13.4): git only ever receives shas and paths that came from git.
+
+Prompts in code (design §18.4) ride on the same index: the source files the `[code]` rules select
+are scanned at the snapshot, each candidate gets an id (`path#symbol[@n]`) and a verdict, and a
+listed one's versions are its file's versions at which its text changed. Scans are cached by
+(path, blob) for every snapshot and repo, so a blob is read and scanned once.
 """
 
+import hashlib
+import logging
 import os
 import re
 import stat
 import threading
 from bisect import bisect_left
 from collections import OrderedDict
-from collections.abc import Iterable
-from dataclasses import dataclass, field
+from collections.abc import Callable, Iterable
+from dataclasses import dataclass, field, replace
 from fnmatch import fnmatchcase
 from pathlib import Path
 from typing import Literal
 
 from lite_prompt import template
+from lite_prompt.code import Candidate, Scored
+from lite_prompt.code.identity import (
+    DefaultScanner,
+    DetectedBy,
+    Key,
+    Keyed,
+    Scanner,
+    find,
+    keyed,
+    prompt_id,
+    verdict,
+)
+from lite_prompt.code.score import score
 from lite_prompt.contracts import (
+    CodeContext,
     Content,
     Diff,
     Mark,
@@ -37,22 +58,34 @@ from lite_prompt.git import Git, LogCommit, TagRef, WorktreeState
 from lite_prompt.sources import Snapshot
 from lite_prompt.tokens import Counter
 
+log = logging.getLogger("lite_prompt.history")
+
 WORKTREE = "WORKTREE"
-MAX_READ = 1024 * 1024  # a version over 1 MB is not shown (design §7)
+MAX_READ = 1024 * 1024  # a version over 1 MB is not shown (design §7); nor is a larger source
+# file scanned (§18.1)
 TEXT_PROBE = 8 * 1024  # a NUL in the first 8 KB means not text
 CACHE_SNAPSHOTS = 8
+CACHE_SCAN_CHARS = 64 * 1024 * 1024  # candidate text kept in the scan cache, all files together
+CONTEXT_LINES = 10  # code shown above and below a prompt found in code (design §18.5)
+CONFIRMED = "config: confirmed in .lite-prompt.toml"
 
 
 @dataclass(frozen=True)
 class VersionRecord:
     sha: str
     pos: int  # position on the main line, 0 = the snapshot itself (newest)
-    path: str  # the prompt's path at this version
-    blob: str
+    path: str  # the prompt's path at this version (a prompt in code: its file's)
+    blob: str  # a prompt in code: its file's blob
     author: str
     date: str
     subject: str
     is_merge: bool
+    key: Key | None = None  # a prompt in code: its key in the file at this version
+
+    @property
+    def prompt_id(self) -> str:
+        """What names the prompt at this version: its path, or `path#symbol[@n]` in code."""
+        return self.path if self.key is None else prompt_id(self.path, self.key)
 
 
 @dataclass
@@ -153,12 +186,23 @@ def _anchors(git: Git, tags: list[TagRef], positions: dict[str, int]) -> dict[st
     return anchors
 
 
+TextDiffers = Callable[[list[tuple[VersionRecord, str | None]]], list[bool]]
+"""For a prompt in code: whether its text in the file blob at a tag (None: no file there)
+differs from its text at `version`, the blobs being different."""
+
+
 def apply_marks(
-    git: Git, sha: str, commits: list[LogCommit], histories: dict[str, PromptHistory], pattern: str
+    git: Git,
+    sha: str,
+    commits: list[LogCommit],
+    histories: dict[str, PromptHistory],
+    pattern: str,
+    text_differs: TextDiffers | None = None,
 ) -> None:
     """Marks per tag, not per prompt (design §8.3): anchor each reachable tag matching `pattern`
     on the main line, put it on each prompt's newest version at or before the anchor, and for a
-    tag off the main line say whether the prompt at the tag differs from that version."""
+    tag off the main line say whether the prompt at the tag differs from that version (a prompt
+    in code: its text, asked of `text_differs`, since the rest of its file may have changed)."""
     if not histories:
         return
     tags = [t for t in git.tags_reachable(sha) if fnmatchcase(t.name, pattern)]
@@ -166,8 +210,8 @@ def apply_marks(
         return
     positions = {c.sha: pos for pos, c in enumerate(commits)}
     anchors = _anchors(git, tags, positions)
-    placed: list[tuple[PromptHistory, VersionRecord, TagRef, int]] = []
-    for history in histories.values():
+    placed: list[tuple[str, PromptHistory, VersionRecord, TagRef, int]] = []
+    for name, history in histories.items():
         version_positions = [v.pos for v in history.versions]
         for tag in tags:
             anchor = anchors.get(tag.commit)
@@ -175,23 +219,38 @@ def apply_marks(
                 continue
             i = bisect_left(version_positions, anchor)
             if i < len(history.versions):
-                placed.append((history, history.versions[i], tag, anchor))
-    checks = [
-        (tag.commit, version.path)
-        for _, version, tag, _ in placed
-        if tag.commit not in positions and "\n" not in version.path
-    ]
-    at_tag = dict(zip(checks, git.objects_at(checks), strict=True))
-    ordered: dict[tuple[str, str], list[tuple[int, str, bool]]] = {}
-    for history, version, tag, anchor in placed:
-        blob = at_tag.get((tag.commit, version.path), version.blob)
-        ordered.setdefault((history.path, version.sha), []).append(
-            (anchor, tag.name, blob != version.blob)
+                placed.append((name, history, history.versions[i], tag, anchor))
+    checks = list(
+        dict.fromkeys(
+            (tag.commit, version.path)
+            for _, _, version, tag, _ in placed
+            if tag.commit not in positions and "\n" not in version.path
         )
-    for (path, version_sha), marks in ordered.items():
+    )
+    at_tag = dict(zip(checks, git.objects_at(checks), strict=True))
+    blobs = [
+        at_tag.get((tag.commit, version.path), version.blob) for _, _, version, tag, _ in placed
+    ]
+    differs = [
+        blob != version.blob for (_, _, version, _, _), blob in zip(placed, blobs, strict=True)
+    ]
+    # a prompt in code whose file differs at the tag: compare its text, all in one batch
+    texts = [
+        i
+        for i, (_, _, version, _, _) in enumerate(placed)
+        if differs[i] and version.key is not None and text_differs is not None
+    ]
+    if texts and text_differs is not None:
+        answers = text_differs([(placed[i][2], blobs[i]) for i in texts])
+        for i, answer in zip(texts, answers, strict=True):
+            differs[i] = answer
+    ordered: dict[tuple[str, str], list[tuple[int, str, bool]]] = {}
+    for (name, _, version, tag, anchor), differ in zip(placed, differs, strict=True):
+        ordered.setdefault((name, version.sha), []).append((anchor, tag.name, differ))
+    for (name, version_sha), marks in ordered.items():
         marks.sort(key=lambda m: _natural(m[1]), reverse=True)
         marks.sort(key=lambda m: m[0])  # stable: newest anchor first, then highest name
-        histories[path].marks[version_sha] = [Mark(tag=n, differs=d) for _, n, d in marks]
+        histories[name].marks[version_sha] = [Mark(tag=n, differs=d) for _, n, d in marks]
     for history in histories.values():
         for version in history.versions:
             if version.sha in history.marks:
@@ -199,21 +258,192 @@ def apply_marks(
                 break
 
 
+@dataclass(frozen=True)
+class CodePrompt:
+    """A prompt found in code at the snapshot (design §18.4)."""
+
+    file: str  # its file at the snapshot
+    key: Key
+    candidate: Candidate
+    scored: Scored
+    detected_by: DetectedBy
+
+
 @dataclass
 class _Indexed:
     discovered: Discovered
-    histories: dict[str, PromptHistory]  # by path at the snapshot
-    by_rev: dict[tuple[str, str], VersionRecord]  # (path at that version, sha)
+    histories: dict[str, PromptHistory]  # by id at the snapshot (a prompt file's id: its path)
+    by_rev: dict[tuple[str, str], VersionRecord]  # (id at that version, sha)
+    code: dict[str, CodePrompt] = field(default_factory=dict)  # by id at the snapshot
 
 
-def _index(snapshot: Snapshot) -> _Indexed:
-    discovered = discover(snapshot.git, snapshot.sha, snapshot.rules)
-    paths = [p.path for p in discovered.prompts]
-    commits = snapshot.git.main_line(snapshot.sha) if paths else []
-    histories = build_index(commits, paths)
-    apply_marks(snapshot.git, snapshot.sha, commits, histories, discovered.config.tag_pattern)
-    by_rev = {(v.path, v.sha): v for h in histories.values() for v in h.versions}
-    return _Indexed(discovered, histories, by_rev)
+def _follow(candidates: Keyed, key: Key, newer: str | None) -> tuple[Key, Candidate] | None:
+    """The candidate `key` names in an older version. When the newer version had the symbol's
+    only string and this one has several, the one with the same text is it (the others were
+    removed later); with none the same, `find`'s rule (the first one)."""
+    symbol, n = key
+    if n is None and newer is not None and (symbol, None) not in candidates:
+        for k, c in candidates.items():
+            if k[0] == symbol and c.text == newer:
+                return k, c
+    return find(candidates, key)
+
+
+def code_history(
+    file: PromptHistory, key: Key, scans: dict[tuple[str, str], Keyed]
+) -> PromptHistory:
+    """A prompt in code's versions (design §18.4): its file's versions, newest first, at which
+    the candidate with `key` has a text different from the version before. The file's renames
+    are followed; the history starts where the key is absent (added, or its symbol renamed)."""
+    versions: list[VersionRecord] = []
+    newer: str | None = None
+    start = file.history_start
+    for version in file.versions:
+        hit = _follow(scans[(version.path, version.blob)], key, newer)
+        if hit is None:
+            start = "added"
+            break
+        key, candidate = hit
+        record = replace(version, key=key)
+        if versions and candidate.text == newer:
+            versions[-1] = record  # the same text: it reached the main line earlier
+        else:
+            versions.append(record)
+        newer = candidate.text
+    return PromptHistory(file.path, versions, start)
+
+
+def text_of(candidates: Keyed, key: Key) -> str | None:
+    hit = find(candidates, key)
+    return None if hit is None else hit[1].text
+
+
+def _weight(result: Keyed) -> int:
+    return 64 + sum(len(c.text) for c in result.values())
+
+
+class Scans:
+    """The scanner's results by (path, blob), for every snapshot and repo: a blob is read and
+    scanned once (the path is in the key, since a candidate's symbol may come from it). A file
+    over the read limit, or not text, has no candidates. Bounded by the candidate text it
+    holds, least recently used first out."""
+
+    def __init__(self, scanner: Scanner, chars: int = CACHE_SCAN_CHARS) -> None:
+        self.scanner = scanner
+        self._chars = chars
+        self._held = 0
+        self._cache: OrderedDict[tuple[str, str], Keyed] = OrderedDict()
+        self._lock = threading.Lock()
+
+    def get(self, git: Git, pairs: Iterable[tuple[str, str]]) -> dict[tuple[str, str], Keyed]:
+        """Each (path, blob)'s candidates; the blobs not scanned yet are read in one batch."""
+        found: dict[tuple[str, str], Keyed] = {}
+        missing: list[tuple[str, str]] = []
+        with self._lock:
+            for pair in dict.fromkeys(pairs):
+                hit = self._cache.get(pair)
+                if hit is None:
+                    missing.append(pair)
+                else:
+                    self._cache.move_to_end(pair)
+                    found[pair] = hit
+        if missing:
+            raw = git.read_blobs([blob for _, blob in missing], MAX_READ)
+            fresh = {(path, blob): self._scan(path, raw[blob]) for path, blob in missing}
+            self._store(fresh)
+            found |= fresh
+        return found
+
+    def of_bytes(self, path: str, name: str, raw: bytes) -> Keyed:
+        """The candidates of bytes already read, cached under (path, `name`): a blob sha, or a
+        content hash for a working-copy file."""
+        with self._lock:
+            hit = self._cache.get((path, name))
+            if hit is not None:
+                self._cache.move_to_end((path, name))
+        if hit is not None:
+            return hit
+        result = self._scan(path, raw)
+        self._store({(path, name): result})
+        return result
+
+    def _store(self, results: dict[tuple[str, str], Keyed]) -> None:
+        with self._lock:
+            for pair, result in results.items():
+                old = self._cache.pop(pair, None)
+                if old is not None:
+                    self._held -= _weight(old)
+                self._cache[pair] = result
+                self._held += _weight(result)
+            while self._held > self._chars and len(self._cache) > 1:
+                _, dropped = self._cache.popitem(last=False)
+                self._held -= _weight(dropped)
+
+    def _scan(self, path: str, raw: bytes | None) -> Keyed:
+        if raw is None or not _is_text(raw):
+            return {}
+        try:
+            return keyed(self.scanner.scan(path, raw))
+        except Exception:  # one file the parser chokes on must not hide every other prompt
+            log.exception("scanning %s failed; no prompts listed from it", path)
+            return {}
+
+
+def _index(snapshot: Snapshot, scans: Scans) -> _Indexed:
+    """Prompt files and prompts in code at a snapshot, with their histories and marks. Reads
+    each source file the `[code]` rules select once (unless `scans` has it), and the older
+    versions of only the files that hold a listed prompt."""
+    git, sha = snapshot.git, snapshot.sha
+    discovered = discover(git, sha, snapshot.rules, scans.scanner.language_of)
+    file_paths = [p.path for p in discovered.prompts]
+    found = _code_prompts(scans, git, discovered, set(file_paths))
+    code_paths = sorted({c.file for c in found.values()})
+    paths = list(dict.fromkeys(file_paths + code_paths))
+    commits = git.main_line(sha) if paths else []
+    by_path = build_index(commits, paths)
+    histories = {p: by_path[p] for p in file_paths}
+    if found:
+        older = scans.get(git, [(v.path, v.blob) for p in code_paths for v in by_path[p].versions])
+        for pid, c in found.items():
+            histories[pid] = code_history(by_path[c.file], c.key, older)
+
+    def text_differs(asked: list[tuple[VersionRecord, str | None]]) -> list[bool]:
+        pairs = [(v.path, b) for v, blob in asked for b in (v.blob, blob) if b is not None]
+        got = scans.get(git, pairs)
+        out: list[bool] = []
+        for version, blob in asked:
+            assert version.key is not None
+            ours = text_of(got[(version.path, version.blob)], version.key)
+            theirs = None if blob is None else text_of(got[(version.path, blob)], version.key)
+            out.append(ours is None or theirs is None or ours != theirs)
+        return out
+
+    apply_marks(git, sha, commits, histories, discovered.config.tag_pattern, text_differs)
+    by_rev = {(v.prompt_id, v.sha): v for h in histories.values() for v in h.versions}
+    return _Indexed(discovered, histories, by_rev, found)
+
+
+def _code_prompts(
+    scans: Scans, git: Git, discovered: Discovered, taken: set[str]
+) -> dict[str, CodePrompt]:
+    """The listed prompts in code at the snapshot, by id: scored, then the repo's `confirm` /
+    `ignore` and the score's band decide (design §18.2). An id equal to a prompt file's path
+    (or to an earlier id) is skipped, so every id names one prompt."""
+    code = discovered.config.code
+    confirm, ignore = set(code.confirm), set(code.ignore)
+    at_snapshot = scans.get(git, [(f.path, f.blob) for f in discovered.code_files])
+    found: dict[str, CodePrompt] = {}
+    for f in discovered.code_files:
+        for key, candidate in at_snapshot[(f.path, f.blob)].items():
+            pid = prompt_id(f.path, key)
+            if pid in taken:
+                continue
+            scored = score(candidate)
+            detected = verdict(pid, scored, confirm, ignore)
+            if detected is not None:
+                taken.add(pid)
+                found[pid] = CodePrompt(f.path, key, candidate, scored, detected)
+    return found
 
 
 def _safe_relative(path: str) -> bool:
@@ -246,8 +476,16 @@ def _read_worktree(root: Path, path: str) -> bytes | None:
     return None if len(data) > MAX_READ else data  # the same contract as Git.read_blob
 
 
+def _is_text(raw: bytes) -> bool:
+    return b"\x00" not in raw[:TEXT_PROBE]
+
+
+def _too_large(what: str) -> TooLarge:
+    return TooLarge(f"{what} is over {MAX_READ // (1024 * 1024)} MB")
+
+
 def _text(raw: bytes, what: str) -> str:
-    if b"\x00" in raw[:TEXT_PROBE]:
+    if not _is_text(raw):
         raise NotText(f"{what} is not text (a NUL byte in its first 8 KB)")
     return raw.decode("utf-8", "replace")
 
@@ -255,9 +493,17 @@ def _text(raw: bytes, what: str) -> str:
 class History:
     """History reads for every open repo, cached per snapshot."""
 
-    def __init__(self, counter: Counter, *, cache_size: int = CACHE_SNAPSHOTS) -> None:
-        """`counter`: the token estimate for content and diffs (design §11)."""
+    def __init__(
+        self,
+        counter: Counter,
+        *,
+        scanner: Scanner | None = None,
+        cache_size: int = CACHE_SNAPSHOTS,
+    ) -> None:
+        """`counter`: the token estimate for content and diffs (design §11). `scanner`: finds
+        prompts in source files (design §18.1); default the tree-sitter scanner."""
         self._counter = counter
+        self._scans = Scans(scanner or DefaultScanner())
         self._cache: OrderedDict[tuple[Path, str, str], _Indexed] = OrderedDict()
         self._cache_size = cache_size
         self._lock = threading.Lock()  # guards the cache and the per-key build locks only
@@ -278,7 +524,7 @@ class History:
                 hit = self._cache.get(key)
             if hit is not None:
                 return hit
-            built = _index(snapshot)
+            built = _index(snapshot, self._scans)
             with self._lock:
                 self._cache[key] = built
                 while len(self._cache) > self._cache_size:
@@ -296,6 +542,54 @@ class History:
             return {}
         return snapshot.git.worktree_changes(safe)
 
+    def _code_worktree(
+        self,
+        snapshot: Snapshot,
+        indexed: _Indexed,
+        ids: list[str],
+        states: dict[str, WorktreeState] | None = None,
+    ) -> dict[str, WorktreeState]:
+        """Prompts in code whose text differs in the working copy: their file is modified and
+        the candidate's text there is another ("modified"), or the file or the candidate is gone
+        ("deleted"). A file on disk that cannot be scanned (too large, not text) counts as
+        modified; its content read then says why. `states`: the files' working-copy states when
+        the caller asked git already."""
+        codes = {pid: indexed.code[pid] for pid in ids}
+        if states is None:
+            states = self._worktree(snapshot, sorted({c.file for c in codes.values()}))
+        on_disk: dict[str, Keyed | None] = {}
+        out: dict[str, WorktreeState] = {}
+        for pid, c in codes.items():
+            state = states.get(c.file)
+            if state is None:
+                continue
+            if state == "deleted":
+                out[pid] = "deleted"
+                continue
+            if c.file not in on_disk:
+                on_disk[c.file] = self._scan_worktree(snapshot, c.file)
+            candidates = on_disk[c.file]
+            if candidates is None:
+                out[pid] = "modified"
+            elif (text := text_of(candidates, c.key)) is None:
+                out[pid] = "deleted"
+            elif text != c.candidate.text:
+                out[pid] = "modified"
+        return out
+
+    def _scan_worktree(self, snapshot: Snapshot, path: str) -> Keyed | None:
+        """A source file's candidates on disk; None when it is too large or not text. Gone
+        meanwhile: an empty scan (its prompts read as deleted)."""
+        try:
+            raw = _read_worktree(snapshot.root, path)
+        except NotFound:
+            return {}
+        except NotText:
+            return None
+        if raw is None or not _is_text(raw):
+            return None
+        return self._scans.of_bytes(path, _worktree_name(raw), raw)
+
     def _history(self, snapshot: Snapshot, path: str) -> PromptHistory:
         history = self._indexed(snapshot).histories.get(path)
         if history is None:
@@ -303,9 +597,9 @@ class History:
         return history
 
     def _version(self, snapshot: Snapshot, path: str, rev: str) -> VersionRecord:
-        """The allow-list for a commit rev (design §13.4): `path` is a prompt's path at that
-        version (as `versions` lists it) or the prompt's path at the snapshot, and `rev` is one of
-        that prompt's versions."""
+        """The allow-list for a commit rev (design §13.4): `path` is a prompt's id at that
+        version (as `versions` lists it) or the prompt's id at the snapshot, and `rev` is one of
+        that prompt's versions. A prompt file's id is its path; a prompt in code's, path#symbol."""
         indexed = self._indexed(snapshot)
         version = indexed.by_rev.get((path, rev))
         if version is None and path in indexed.histories:
@@ -316,28 +610,62 @@ class History:
 
     def prompts(self, snapshot: Snapshot) -> PromptList:
         indexed = self._indexed(snapshot)
-        changed = self._worktree(snapshot, list(indexed.histories))
+        files = {pid for pid in indexed.histories if pid not in indexed.code}
+        sources = {c.file for c in indexed.code.values()}
+        states = self._worktree(snapshot, sorted(files | sources))  # one `git status`
+        changed = {p: s for p, s in states.items() if p in files}
+        changed |= self._code_worktree(snapshot, indexed, list(indexed.code), states)
+        rows = [
+            self._summary(pid, h, indexed.code.get(pid), pid in changed)
+            for pid, h in indexed.histories.items()
+        ]
+        rows.sort(key=lambda r: (r.path, r.kind != "file", r.line or 0, r.id))
         return PromptList(
             at=snapshot.sha,
-            prompts=[
-                PromptSummary(
-                    path=h.path,
-                    id=h.path,
-                    versions=len(h.versions),
-                    last_change=h.versions[0].date if h.versions else "",
-                    latest_mark=h.latest_mark,
-                    modified=h.path in changed,
-                )
-                for h in indexed.histories.values()
-            ],
+            prompts=rows,
             config_source=indexed.discovered.config_source,
             config_error=indexed.discovered.config_error,
         )
 
+    @staticmethod
+    def _summary(
+        pid: str, h: PromptHistory, code: CodePrompt | None, modified: bool
+    ) -> PromptSummary:
+        summary = PromptSummary(
+            path=h.path,
+            id=pid,
+            versions=len(h.versions),
+            last_change=h.versions[0].date if h.versions else "",
+            latest_mark=h.latest_mark,
+            modified=modified,
+        )
+        if code is None:
+            return summary
+        c = code.candidate
+        reasons = list(code.scored.reasons)
+        if code.detected_by == "config":
+            reasons.append(CONFIRMED)
+        return summary.model_copy(
+            update={
+                "kind": "code",
+                "language": c.language,
+                "symbol": c.symbol,
+                "line": c.line_start,
+                "confidence": code.scored.value,
+                "detected_by": code.detected_by,
+                "reasons": reasons,
+            }
+        )
+
     def versions(self, snapshot: Snapshot, path: str) -> VersionList:
         history = self._history(snapshot, path)
+        indexed = self._indexed(snapshot)
+        code = indexed.code.get(path)
+        if code is not None:
+            state = self._code_worktree(snapshot, indexed, [path]).get(path)
+        else:
+            state = self._worktree(snapshot, [path]).get(path)
         rows: list[Version] = []
-        state = self._worktree(snapshot, [path]).get(path)
         if state is not None:
             modified = state == "modified"
             rows.append(
@@ -350,7 +678,8 @@ class History:
                     subject=None,
                     is_merge=False,
                     blob=None,
-                    path=path,
+                    path=path if code is None else code.file,
+                    id=path,
                     marks=[],
                     tokens=None,  # the list reads no blobs (design §7); content carries it
                 )
@@ -367,6 +696,7 @@ class History:
                 is_merge=v.is_merge,
                 blob=v.blob,
                 path=v.path,
+                id=v.prompt_id,
                 marks=history.marks.get(v.sha, []),
                 tokens=None,
             )
@@ -374,7 +704,7 @@ class History:
         )
         return VersionList(
             at=snapshot.sha,
-            path=path,
+            path=history.path,
             id=path,
             versions=rows,
             history_start=history.history_start,
@@ -383,19 +713,33 @@ class History:
     def content(self, snapshot: Snapshot, path: str, rev: str) -> Content:
         if rev == WORKTREE:
             self._history(snapshot, path)
+            indexed = self._indexed(snapshot)
+            code = indexed.code.get(path)
+            if code is not None:
+                if self._code_worktree(snapshot, indexed, [path]).get(path) != "modified":
+                    raise NotFound(f"{path!r} has no working-copy change to show")
+                raw = _read_worktree(snapshot.root, code.file)
+                name = _worktree_name(raw) if raw is not None else ""
+                return self._code_content(snapshot, path, rev, code.file, code.key, raw, name)
             if self._worktree(snapshot, [path]).get(path) != "modified":
                 raise NotFound(f"{path!r} has no working-copy change to show")
             raw, blob = _read_worktree(snapshot.root, path), None
         else:
             version = self._version(snapshot, path, rev)
+            raw = snapshot.git.read_blob(version.blob, MAX_READ)
+            if version.key is not None:
+                return self._code_content(
+                    snapshot, version.prompt_id, rev, version.path, version.key, raw, version.blob
+                )
             path = version.path  # where the text lives at that version
-            raw, blob = snapshot.git.read_blob(version.blob, MAX_READ), version.blob
+            blob = version.blob
         if raw is None:
-            raise TooLarge(f"{path} at {rev[:12]} is over {MAX_READ // (1024 * 1024)} MB")
+            raise _too_large(f"{path} at {rev[:12]}")
         text = _text(raw, f"{path} at {rev[:12]}")
         return Content(
             at=snapshot.sha,
             path=path,
+            id=path,
             rev=rev,
             text=text,
             blob=blob,
@@ -403,9 +747,40 @@ class History:
             variables=template.analyze(text) if template.is_template(path, text) else None,
         )
 
+    def _code_content(
+        self,
+        snapshot: Snapshot,
+        pid: str,
+        rev: str,
+        file: str,
+        key: Key,
+        raw: bytes | None,
+        name: str,
+    ) -> Content:
+        """A prompt in code at a version: the candidate's text from its file's bytes (`name`: the
+        blob sha, or the working copy's content hash), and the code around it."""
+        if raw is None:
+            raise _too_large(f"{file} at {rev[:12]}")
+        source = _text(raw, f"{file} at {rev[:12]}")
+        hit = find(self._scans.of_bytes(file, name, raw), key)
+        if hit is None:
+            raise NotFound(f"{pid!r} is not in {file} at {rev[:12]}")
+        candidate = hit[1]
+        return Content(
+            at=snapshot.sha,
+            path=file,
+            id=pid,
+            rev=rev,
+            text=candidate.text,
+            blob=None if rev == WORKTREE else name,
+            tokens=self._counter.count(candidate.text),
+            variables=template.analyze_code(candidate.text),
+            code_context=code_context(source, candidate.line_start, candidate.line_end),
+        )
+
     def diff(self, snapshot: Snapshot, left: Side, right: Side, *, context: int = 3) -> Diff:
         """Two readable versions, each checked like `content` (allow-list first), compared
-        (design §9-§11)."""
+        (design §9-§11). Either side may be a prompt file or a prompt in code."""
         a = self.content(snapshot, left.path, left.rev)
         b = self.content(snapshot, right.path, right.rev)
         text = diff_texts(a.text, b.text, context=context)
@@ -421,3 +796,21 @@ class History:
             variables=template.compare(a.variables, b.variables),
             tokens=TokenDelta(left=a.tokens, right=b.tokens),
         )
+
+
+def _worktree_name(raw: bytes) -> str:
+    """A working-copy file's cache name: never a blob sha, so never confused with one."""
+    return "worktree:" + hashlib.sha256(raw).hexdigest()
+
+
+def code_context(source: str, first: int, last: int) -> CodeContext:
+    """The lines of `source` around a string on lines `first`..`last` (1-based), up to
+    CONTEXT_LINES above and below (design §18.5)."""
+    lines = [line.removesuffix("\r") for line in source.split("\n")]
+    if lines and lines[-1] == "" and source.endswith("\n"):
+        lines.pop()
+    start = max(1, first - CONTEXT_LINES)
+    end = min(len(lines), last + CONTEXT_LINES)
+    return CodeContext(
+        first_line=start, lines=lines[start - 1 : end], string_first=first, string_last=last
+    )

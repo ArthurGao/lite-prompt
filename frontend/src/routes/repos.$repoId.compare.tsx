@@ -5,10 +5,12 @@ import { DiffNotices, DiffSummaryLine } from '@/components/DiffSummary'
 import { DiffView } from '@/components/DiffView'
 import { LoadError, Loading, MarkChip, WorktreeBadge } from '@/components/ui'
 import { relativeAge, versionLabel, versionSha } from '@/lib/format'
+import { fullSymbol, groupPrompts, isUncertain } from '@/lib/prompts'
 import { WORKTREE, diffQuery, promptsQuery, versionsQuery } from '@/lib/queries'
 import { type DiffLayout, diffLayout, fullFlag, optionalString } from '@/lib/search'
 import { useSnapshot } from '@/lib/snapshot'
 
+/** `left_path` / `right_path` hold prompt ids (design §18.4), as the API's `*_path` params do. */
 type CompareSearch = {
   left_path?: string
   left_rev?: string
@@ -126,7 +128,21 @@ function FullToggle() {
 
 const SIDE_COLOUR: Record<SideName, string> = { left: 'text-del-text', right: 'text-ins-text' }
 
-/** Choose a prompt and one of its versions for one side; a new prompt starts at its newest version. */
+/** A code prompt in a side picker: its symbol and line, and whether it is uncertain. */
+function codeOptionLabel(prompt: PromptSummary): string {
+  return [
+    fullSymbol(prompt),
+    prompt.line != null ? `L${prompt.line}` : undefined,
+    isUncertain(prompt) ? 'uncertain' : undefined,
+  ]
+    .filter(Boolean)
+    .join(' · ')
+}
+
+/**
+ * Choose a prompt (by id) and one of its versions for one side; a new prompt starts at its newest
+ * version. Prompt files are listed by path, code prompts by symbol under their file.
+ */
 function SidePicker({ side, path, rev }: { side: SideName; path?: string; rev?: string }) {
   const { repoId } = Route.useParams()
   const { at } = useSnapshot()
@@ -152,7 +168,7 @@ function SidePicker({ side, path, rev }: { side: SideName; path?: string; rev?: 
 
   const label = side === 'left' ? 'Left' : 'Right'
   const promptOptions: PromptSummary[] = prompts.data?.prompts ?? []
-  const known = path === undefined || promptOptions.some((p) => p.path === path)
+  const known = path === undefined || promptOptions.some((p) => p.id === path)
   return (
     <fieldset className="flex flex-wrap items-center gap-1.5">
       <legend className={`float-left mr-1 font-semibold ${SIDE_COLOUR[side]}`}>{label}</legend>
@@ -165,11 +181,21 @@ function SidePicker({ side, path, rev }: { side: SideName; path?: string; rev?: 
       >
         {path === undefined && <option value="">choose a prompt…</option>}
         {!known && <option value={path}>{path}</option>}
-        {promptOptions.map((p) => (
-          <option key={p.path} value={p.path}>
-            {p.path}
-          </option>
-        ))}
+        {groupPrompts(promptOptions).map((group) =>
+          group.kind === 'file' ? (
+            <option key={group.prompt.id} value={group.prompt.id}>
+              {group.prompt.path}
+            </option>
+          ) : (
+            <optgroup key={`code:${group.path}`} label={group.path}>
+              {group.prompts.map((p) => (
+                <option key={p.id} value={p.id}>
+                  {codeOptionLabel(p)}
+                </option>
+              ))}
+            </optgroup>
+          ),
+        )}
       </select>
       <select
         aria-label={`${label} version`}

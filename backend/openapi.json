@@ -95,6 +95,10 @@
               }
             ]
           },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
           "path": {
             "title": "Path",
             "type": "string"
@@ -124,6 +128,7 @@
         "required": [
           "at",
           "path",
+          "id",
           "rev",
           "text",
           "blob",
@@ -964,6 +969,10 @@
             ],
             "title": "Date"
           },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
           "is_merge": {
             "title": "Is Merge",
             "type": "boolean"
@@ -1035,6 +1044,7 @@
           "is_merge",
           "blob",
           "path",
+          "id",
           "marks",
           "tokens"
         ],

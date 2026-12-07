@@ -120,7 +120,12 @@ class Repos:
     def _git_for(self, opened: _Opened) -> Git:
         if opened.remote is None:
             return self._git(opened.root)
-        return Git(opened.root, executable=self._git_executable, env=self.github_settings.env())
+        return Git(
+            opened.root,
+            executable=self._git_executable,
+            env=self.github_settings.env(),
+            promisor=True,
+        )
 
     def git(self, repo_id: str) -> Git:
         """The git runner for an opened repo: in a cache clone it carries the transports and

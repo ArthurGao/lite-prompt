@@ -1,5 +1,6 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import {
+  type RouterHistory,
   RouterProvider,
   createMemoryHistory,
   createRootRoute,
@@ -42,11 +43,14 @@ function queryClient() {
   return new QueryClient({ defaultOptions: { queries: { retry: false } } })
 }
 
-/** The whole app at `url`, on memory history. Returns the router to read its location. */
-export function renderApp(url: string) {
+/**
+ * The whole app at `url`, on memory history — or on `history` (e.g. the app's hash history over
+ * jsdom's `window.location`). Returns the router to read its location.
+ */
+export function renderApp(url: string, history?: RouterHistory) {
   const router = createRouter({
     routeTree,
-    history: createMemoryHistory({ initialEntries: [url] }),
+    history: history ?? createMemoryHistory({ initialEntries: [url] }),
   })
   const view = render(
     <QueryClientProvider client={queryClient()}>

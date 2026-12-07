@@ -315,11 +315,11 @@ def test_one_repo_building_its_index_does_not_block_another(
     release, started = threading.Event(), threading.Event()
     real_index = history_module._index
 
-    def gated(snapshot):  # type: ignore[no-untyped-def]
+    def gated(snapshot, *args):  # type: ignore[no-untyped-def]
         if snapshot.root == slow.root.resolve():
             started.set()
             assert release.wait(10)
-        return real_index(snapshot)
+        return real_index(snapshot, *args)
 
     monkeypatch.setattr(history_module, "_index", gated)
     repos = Repos()

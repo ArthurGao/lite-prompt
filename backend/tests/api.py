@@ -5,6 +5,7 @@ from typing import Any
 
 from fastapi.testclient import TestClient
 
+from lite_prompt.code.identity import Scanner
 from lite_prompt.server.app import create_app
 from lite_prompt.sources import Repos
 
@@ -12,14 +13,16 @@ BASE = "http://127.0.0.1:8780"
 TOKEN = "tok"
 
 
-def client_for(repos: Repos, static_dir: Path | None = None) -> TestClient:
-    app = create_app(repos, token=TOKEN, static_dir=static_dir, origins={BASE})
+def client_for(
+    repos: Repos, static_dir: Path | None = None, scanner: Scanner | None = None
+) -> TestClient:
+    app = create_app(repos, token=TOKEN, static_dir=static_dir, origins={BASE}, scanner=scanner)
     return TestClient(app, base_url=BASE)
 
 
 class Api:
-    def __init__(self, repos: Repos, repo_id: str) -> None:
-        self.client = client_for(repos)
+    def __init__(self, repos: Repos, repo_id: str, scanner: Scanner | None = None) -> None:
+        self.client = client_for(repos, scanner=scanner)
         self.repo_id = repo_id
         self.base = f"/api/repos/{repo_id}"
 
@@ -39,6 +42,8 @@ class Api:
         return sha
 
 
-def open_api(root: Path, git_executable: str = "git", ref: str = "HEAD") -> Api:
+def open_api(
+    root: Path, git_executable: str = "git", ref: str = "HEAD", scanner: Scanner | None = None
+) -> Api:
     repos = Repos(git_executable=git_executable)
-    return Api(repos, repos.open_local(root, ref).repo_id)
+    return Api(repos, repos.open_local(root, ref).repo_id, scanner)

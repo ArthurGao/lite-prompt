@@ -79,9 +79,9 @@ export function VersionsPane({
             params={{ repoId }}
             search={(prev) => ({
               at: prev.at,
-              left_path: list.path,
+              left_path: list.id,
               left_rev: leftVersion.rev,
-              right_path: list.path,
+              right_path: list.id,
               right_rev: rightVersion.rev,
               view: 'split' as const,
               full: 0 as const,

@@ -2,6 +2,7 @@ import type {
   Content,
   Diff,
   PromptList,
+  PromptSummary,
   RepoDetail,
   Version,
   VersionList,
@@ -59,6 +60,7 @@ function commit(rev: string, number: number, subject: string, extra: Partial<Ver
     number,
     kind: 'commit',
     path: PATH,
+    id: PATH,
     author: 'Ada Example',
     date: '2026-12-01T10:00:00Z',
     subject,
@@ -75,6 +77,7 @@ export const worktree: Version = {
   number: null,
   kind: 'worktree',
   path: PATH,
+  id: PATH,
   author: null,
   date: null,
   subject: null,
@@ -102,13 +105,14 @@ export const otherVersions: VersionList = {
   path: OTHER_PATH,
   id: OTHER_PATH,
   history_start: 'root',
-  versions: [{ ...commit(OTHER_V1, 1, 'feat(route): add'), path: OTHER_PATH }],
+  versions: [{ ...commit(OTHER_V1, 1, 'feat(route): add'), path: OTHER_PATH, id: OTHER_PATH }],
 }
 
 export function content(rev: string, text = 'You answer questions.\n{{ question }}\n'): Content {
   return {
     at: SHA_NOW,
     path: PATH,
+    id: PATH,
     rev,
     blob: 'blob',
     text,
@@ -215,4 +219,115 @@ export const diff: Diff = {
       ],
     },
   ],
+}
+
+/* Prompts found as strings in code (design §18). Ids are `path#symbol`, plus `@n` when one symbol
+ * holds several strings; the Python one has a space and non-ASCII letters in its path. */
+
+export const CODE_PATH = 'src/Ppm/DraftService.cs'
+export const CODE_ID = `${CODE_PATH}#Ppm.DraftService.BuildPrompt.systemPrompt@2`
+export const CODE_ID_2 = `${CODE_PATH}#Ppm.DraftService.Summarise.userTemplate`
+export const UNCERTAIN_ID = `${CODE_PATH}#Ppm.DraftService.Labels.helpText`
+export const PY_PATH = 'app/agents/réviseur agent.py'
+export const PY_ID = `${PY_PATH}#réviseur.SYSTEM_PROMPT`
+export const C1 = '5555555eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee'
+export const C2 = '6666666fffffffffffffffffffffffffffffffff'
+
+type CodeFields = Pick<
+  PromptSummary,
+  'symbol' | 'line' | 'confidence' | 'detected_by' | 'reasons' | 'language'
+>
+
+function codePrompt(path: string, id: string, fields: CodeFields): PromptSummary {
+  return {
+    path,
+    id,
+    kind: 'code',
+    versions: 2,
+    last_change: '2026-12-04T10:00:00Z',
+    latest_mark: null,
+    modified: false,
+    ...fields,
+  }
+}
+
+export const codeSystem = codePrompt(CODE_PATH, CODE_ID, {
+  language: 'csharp',
+  symbol: 'Ppm.DraftService.BuildPrompt.systemPrompt',
+  line: 42,
+  confidence: 0.86,
+  detected_by: 'static',
+  reasons: ['name: systemPrompt', 'sink: SystemChatMessage', 'template: {sourceDocument}'],
+})
+
+export const codeUser = codePrompt(CODE_PATH, CODE_ID_2, {
+  language: 'csharp',
+  symbol: 'Ppm.DraftService.Summarise.userTemplate',
+  line: 88,
+  confidence: 0.912,
+  detected_by: 'config',
+  reasons: ['config: confirm'],
+})
+
+export const codeUncertain = codePrompt(CODE_PATH, UNCERTAIN_ID, {
+  language: 'csharp',
+  symbol: 'Ppm.DraftService.Labels.helpText',
+  line: 120,
+  confidence: 0.52,
+  detected_by: 'uncertain',
+  reasons: ['shape: several lines'],
+})
+
+export const codePython = codePrompt(PY_PATH, PY_ID, {
+  language: 'python',
+  symbol: 'réviseur.SYSTEM_PROMPT',
+  line: 7,
+  confidence: 0.97,
+  detected_by: 'static',
+  reasons: ['name: SYSTEM_PROMPT'],
+})
+
+/** Two prompt files and four code prompts (one uncertain) in two source files. */
+export const mixedPrompts: PromptList = {
+  ...prompts,
+  prompts: [...prompts.prompts, codeSystem, codeUser, codeUncertain, codePython],
+}
+
+export function codeVersions(id: string, path = CODE_PATH): VersionList {
+  return {
+    at: SHA_NOW,
+    path,
+    id,
+    history_start: 'added',
+    versions: [
+      commit(C2, 2, 'fix(draft): one citation', { path, id }),
+      commit(C1, 1, 'feat(draft): system prompt', { path, id }),
+    ],
+  }
+}
+
+export function codeContent(rev: string): Content {
+  return {
+    at: SHA_NOW,
+    path: CODE_PATH,
+    id: CODE_ID,
+    rev,
+    blob: 'blob-cs',
+    text: 'You draft replies for {sourceDocument}.\nCite {expr} once.\n',
+    tokens: { estimate: 18, encoding: 'o200k_base' },
+    variables: null,
+    code_context: {
+      first_line: 40,
+      lines: [
+        '    public string BuildPrompt(Doc doc)',
+        '    {',
+        '        var systemPrompt = $"You draft replies for {doc.Source}." +',
+        '            $"Cite {Pick(doc)} once.";',
+        '        return systemPrompt;',
+        '    }',
+      ],
+      string_first: 42,
+      string_last: 43,
+    },
+  }
 }

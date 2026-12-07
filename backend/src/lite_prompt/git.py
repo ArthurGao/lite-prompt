@@ -7,16 +7,20 @@ are named methods, each knowing which exit code means absent.
 """
 
 import hashlib
+import logging
 import os
 import re
+import signal
 import subprocess
 import threading
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Literal, NamedTuple
+from typing import IO, Literal, NamedTuple
 
 from lite_prompt.errors import GitError, GitMissing, GitTimeout
+
+log = logging.getLogger(__name__)
 
 GIT_ENV = {
     "GIT_OPTIONAL_LOCKS": "0",
@@ -24,6 +28,7 @@ GIT_ENV = {
     "GIT_ALLOW_PROTOCOL": "https",
 }
 PREFIX = ("--no-pager", "-c", "core.quotepath=off", "-c", "core.fsmonitor=false")
+BATCH_FETCH_TIMEOUT = 300.0  # one fetch of a cache clone's missing blobs (design §6, §18.1)
 # `git rev-parse --local-env-vars` (2.55): variables that select another repository or inject
 # configuration. Dropped from the launching environment (a git hook, a script may set them);
 # GIT_CONFIG_GLOBAL / _NOSYSTEM stay, the user's own config holds their credentials.
@@ -199,13 +204,16 @@ class Git:
         executable: str = "git",
         timeout: float = 10.0,
         env: Mapping[str, str] | None = None,
+        promisor: bool = False,
     ) -> None:
         """`env` is added last, over GIT_ENV: a GitHub cache clone's transports and credential
-        helper (github.py)."""
+        helper (github.py). `promisor`: a blobless cache clone, whose missing blobs `read_blobs`
+        fetches in one request first (lite-prompt's own clones only, AGENTS.md rule 1)."""
         self.cwd = cwd
         self.executable = executable
         self.timeout = timeout
         self.env = dict(env or {})
+        self.promisor = promisor
 
     def _argv(self, args: tuple[str, ...]) -> list[str]:
         return [self.executable, *PREFIX, *args]
@@ -356,6 +364,132 @@ class Git:
             raise GitError(f"git {_command(args)} failed (exit {proc.returncode})", stderr)
         return data
 
+    def read_blobs(self, shas: Iterable[str], limit: int) -> dict[str, bytes | None]:
+        """Many blobs from one `cat-file --batch` (design §8.2): each one's bytes, or None when
+        it is larger than `limit` or not a blob. The timeout bounds the wait for each object, not
+        the whole batch; a missing object is a GitError."""
+        wanted = list(dict.fromkeys(_sha(s) for s in shas))
+        if not wanted:
+            return {}
+        if self.promisor:
+            self._fetch_missing(wanted)
+        args = ("cat-file", "--batch")
+        try:
+            proc = subprocess.Popen(
+                self._argv(args),
+                cwd=self.cwd,
+                env=self._env(),
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+                # its own process group: a timeout stops git and anything it started (a lazy
+                # fetch in a partial clone), so no child keeps the pipe open
+                start_new_session=True,
+            )
+        except FileNotFoundError as exc:
+            raise GitMissing(f"git executable not found: {self.executable}") from exc
+        assert proc.stdin is not None and proc.stdout is not None
+        stdin, stdout = proc.stdin, proc.stdout
+
+        def stop() -> None:
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except OSError:  # the group is gone (macOS: EPERM once only zombies are left)
+                proc.kill()
+
+        def feed() -> None:
+            try:
+                for sha in wanted:
+                    stdin.write(f"{sha}\n".encode())
+                stdin.close()
+            except OSError:  # git was stopped (timeout) or died: the reader reports it
+                pass
+
+        progress = threading.Event()
+        finished = threading.Event()
+        expired = threading.Event()
+
+        def watch() -> None:
+            while not finished.is_set():
+                if not progress.wait(self.timeout):
+                    if finished.is_set():
+                        return
+                    expired.set()
+                    stop()
+                    return
+                progress.clear()
+
+        writer = threading.Thread(target=feed, daemon=True)
+        watchdog = threading.Thread(target=watch, daemon=True)
+        writer.start()
+        watchdog.start()
+        out: dict[str, bytes | None] = {}
+        try:
+            for sha in wanted:
+                header = stdout.readline().decode("utf-8", "replace").split()
+                progress.set()
+                if len(header) != 3:
+                    detail = " ".join(header) or "no answer"
+                    raise GitError(f"git cat-file --batch: {detail}")
+                kind, size = header[1], int(header[2])
+                if kind != "blob" or size > limit:
+                    _skip(stdout, size + 1, progress)
+                    out[sha] = None
+                else:
+                    data = stdout.read(size)
+                    stdout.read(1)  # the LF after the content
+                    progress.set()
+                    if len(data) != size:
+                        raise GitError("git cat-file --batch: output ended early")
+                    out[sha] = data
+        except (GitError, ValueError) as exc:
+            stop()
+            if expired.is_set():
+                raise GitTimeout(f"git {_command(args)} timed out") from exc
+            raise
+        finally:
+            finished.set()
+            progress.set()
+            stdout.close()
+            proc.wait()
+            writer.join()
+        if expired.is_set():
+            raise GitTimeout(f"git {_command(args)} timed out")
+        return out
+
+    def _fetch_missing(self, shas: list[str]) -> None:
+        """A blobless cache clone: the objects among `shas` not here yet, fetched in one request
+        (the request git's lazy fetch makes per object, made once for all of them). A failure
+        is logged; `cat-file` then fetches what is still missing one by one."""
+        offline = Git(
+            self.cwd,
+            executable=self.executable,
+            timeout=self.timeout,
+            env=self.env | {"GIT_NO_LAZY_FETCH": "1"},
+        )
+        answers = offline.run("cat-file", "--batch-check", stdin="".join(f"{s}\n" for s in shas))
+        missing = [line.split()[0] for line in _lines(answers) if line.endswith(" missing")]
+        if not missing:
+            return
+        fetcher = Git(
+            self.cwd, executable=self.executable, timeout=BATCH_FETCH_TIMEOUT, env=self.env
+        )
+        try:
+            fetcher.run(
+                "-c",
+                "fetch.negotiationAlgorithm=noop",
+                "fetch",
+                "--no-tags",
+                "--no-write-fetch-head",
+                "--recurse-submodules=no",
+                "--filter=blob:none",
+                "--stdin",
+                "origin",
+                stdin="".join(f"{s}\n" for s in missing),
+            )
+        except (GitError, GitTimeout) as exc:
+            log.warning("fetching %d missing blobs in one batch failed: %s", len(missing), exc)
+
     def worktree_changes(self, paths: list[str]) -> dict[str, WorktreeState]:
         """Paths among `paths` whose working copy differs from HEAD (design §8.4). Uses the
         repo's own eol / clean filters, as the user's `git status` does; fsmonitor is off and no
@@ -393,6 +527,16 @@ class Git:
             self._output(("show-ref", "--verify", "-q", f"refs/heads/{name}"), absent_ok=True)
             is not None
         )
+
+
+def _skip(stream: IO[bytes], count: int, progress: threading.Event) -> None:
+    """Read and drop `count` bytes (an object too large to keep), a chunk at a time."""
+    while count > 0:
+        chunk = stream.read(min(count, 1 << 16))
+        if not chunk:
+            raise GitError("git cat-file --batch: output ended early")
+        count -= len(chunk)
+        progress.set()
 
 
 def _lines(out: str) -> list[str]:

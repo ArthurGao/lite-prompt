@@ -1,7 +1,8 @@
 # lite-prompt — Agent Guide
 
 lite-prompt is a **read-only viewer for the AI prompts kept in a git repository**: you open one repo (a GitHub
-`owner/repo`, cloned into lite-prompt's cache, or a local clone), it finds the prompt files, reads their history
+`owner/repo`, cloned into lite-prompt's cache, or a local clone), it finds the prompt files (and, since P7a, prompts
+written as strings in C# / Python / TS / JS code), reads their history
 from git, and serves a local page that lists prompts, shows each one's versions (one per change that reached the
 main line, with release tags), and diffs any two versions with word-level highlights, template-variable changes and
 a token estimate. It never writes to the user's repository and never calls a model.
@@ -40,8 +41,10 @@ If a change must contradict the design, update the design in the same change and
 
 **P0–P5b done (2026-12-07)**: history, marks, working copy, diff, template variables, tokens, GitHub sources,
 served mode, split deployment; live as a public demo — page `https://lite-prompt.vercel.app`, API on the
-`cairn-demo` Oracle VM (`~/lite-prompt/deploy`, own Caddy; design §15 stage records, §17.6). Next: P6 home page,
-merge expansion, polish and release.
+`cairn-demo` Oracle VM (`~/lite-prompt/deploy`, own Caddy; design §15 stage records, §17.6). **P7a done
+(2026-12-07)**: prompts written as strings in C# / Python / TS / JS code are found, listed with file, line and symbol,
+and get versions and diffs (design §18). Next: P7b model review of uncertain candidates, P7c demo data and deploy;
+P6 home page, merge expansion, polish and release.
 
 ## Rules
 
@@ -68,7 +71,9 @@ merge expansion, polish and release.
     the developer's machine: no local paths in served mode, secrets only from the environment (`.env` on the host,
     never in the image, the repo or a log), the image builds for linux/arm64.
 8. **Tests never touch the network.** History tests build throwaway repos under `tmp_path` with real `git`; clone
-   tests clone a local bare repo through `LITE_PROMPT_GITHUB_BASE`; token tests use the fake counter. No model calls anywhere — lite-prompt has none.
+   tests clone a local bare repo through `LITE_PROMPT_GITHUB_BASE`; token tests use the fake counter; code-prompt
+   history tests use the fake scanner (`tests/fake_scanner.py`), scanner tests the real one on snippets. No model
+   calls anywhere until P7b, and then only through lite-model's `FakeModel` in tests.
 9. **No customer material, real names or keys** in fixtures. Fixture repos use made-up prompts and authors.
 10. **Dependencies**: lite-prompt is an app, not a library: exact pins in `uv.lock` / `pnpm-lock.yaml`, every run
     uses `uv sync --locked` / `pnpm install --frozen-lockfile`. Verify third-party APIs (FastAPI, Jinja2 `meta`,

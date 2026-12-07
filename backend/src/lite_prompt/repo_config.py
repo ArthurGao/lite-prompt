@@ -1,12 +1,14 @@
 """Discovery rules (design §7): the defaults, and a repo's `.lite-prompt.toml`, read at the snapshot
-(never from the working tree), parsed with tomllib and validated by pydantic (design §13.6)."""
+(never from the working tree), parsed with tomllib and validated by pydantic (design §13.6).
+Its `[code]` table chooses the source files scanned for prompts in code (design §18)."""
 
 import tomllib
 from collections.abc import Mapping
-from typing import Annotated, Any
+from typing import Annotated, Any, get_args
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
+from lite_prompt.code import Language
 from lite_prompt.errors import validation_problems
 
 CONFIG_PATH = ".lite-prompt.toml"
@@ -14,6 +16,58 @@ MAX_CONFIG_BYTES = 64 * 1024
 
 Pattern = Annotated[str, Field(min_length=1, max_length=512, pattern=r"^[^\x00\n]+$")]
 Patterns = Annotated[list[Pattern], Field(max_length=200)]
+PromptId = Annotated[str, Field(min_length=1, max_length=1024, pattern=r"^[^\x00\n]+$")]
+PromptIds = Annotated[list[PromptId], Field(max_length=2000)]
+
+CODE_EXCLUDE = [
+    # tests
+    "**/test/**",
+    "**/tests/**",
+    "**/__tests__/**",
+    "**/*.Tests/**",
+    "**/*Tests.cs",
+    "**/test_*.py",
+    "**/*_test.py",
+    "**/*.test.*",
+    "**/*.spec.*",
+    # generated
+    "**/*.g.cs",
+    "**/*.Designer.cs",
+    "**/obj/**",
+    "**/bin/**",
+    # vendored, built, minified
+    "**/node_modules/**",
+    "**/dist/**",
+    "**/build/**",
+    "**/vendor/**",
+    "**/*.min.js",
+    "**/.venv/**",
+    # schema migrations
+    "**/migrations/**",
+    "**/Migrations/**",
+]
+
+
+class CodeConfig(BaseModel):
+    """`[code]`: which tracked source files are scanned for prompts in code (design §18.1), and
+    the repo's own verdicts by prompt id (§18.2): `confirm` lists a prompt whatever its score,
+    `ignore` drops it."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    enabled: bool = True
+    languages: Annotated[list[Language], Field(max_length=4)] = list(get_args(Language))
+    include: Patterns = ["**"]
+    exclude: Patterns = CODE_EXCLUDE
+    confirm: PromptIds = []
+    ignore: PromptIds = []
+
+    @model_validator(mode="after")
+    def _one_verdict_per_id(self) -> "CodeConfig":
+        both = sorted(set(self.confirm) & set(self.ignore))
+        if both:
+            raise ValueError(f"{len(both)} id(s) in both confirm and ignore")
+        return self
 
 
 class RepoConfig(BaseModel):
@@ -37,6 +91,7 @@ class RepoConfig(BaseModel):
         ".xml",
     ]
     tag_pattern: Pattern = "v*"
+    code: CodeConfig = CodeConfig()
 
 
 DEFAULTS = RepoConfig()

@@ -175,7 +175,9 @@ A prompt is a file that is **tracked at the snapshot**, is a regular file (mode 
 or submodule), matches an include glob, matches no exclude glob and has an extension in `extensions`. Listing reads
 **no blob contents and no sizes** (on a partial clone either would download every prompt). Size and text are checked
 when a version is read: over 1 MB, or a NUL byte in the first 8 KB, makes that version unreadable (422 `too_large` /
-`not_text`), and the page says so instead of showing it.
+`not_text`), and the page says so instead of showing it. **Since P7a** this holds for prompt files only: source files
+the `[code]` rules select are read to be scanned (§18.1) — once per blob, cached; on a GitHub cache clone their
+missing blobs are fetched in one request first (§18.7).
 
 Defaults:
 
@@ -605,6 +607,41 @@ interpolates `$`); the default Caddyfile without credentials answers 401 to ever
 MCP tools could not create the project or its env (403), the CLI could; a new project starts with Vercel
 Authentication on preview URLs only and git deployments disabled (enabled).
 
+#### P7a — 2026-12-07, prompts in code: built in three parallel tracks and integrated
+
+Built (design §18.1, §18.2, §18.4, §18.5; as built: §18.7): the contracts first (ids, the code fields, `Candidate` /
+`Scored`), then three subagents in their own worktrees — the tree-sitter scanner (C#, Python, TS / JS; about 60
+mutations caught, 6 000 fuzzed inputs, two Codex rounds: one finding fixed — a `StringBuilder` reused after `Clear()`
+or `= new` — two rejected: a bare string statement is no candidate, both branches of an `if` stay one template); the
+score, `[code]` config, ids, history and API against a fake scanner (28 mutations, 27 caught, the other changes no
+output; Codex: three findings rejected — the oldest commit of an unchanged text is kept on purpose, the tag
+fingerprint call before a refusal is fixed and carries nothing from the request, two concurrent builds scanning one
+blob twice only costs work); the page (grouping by file, code rows, "Show uncertain", code context; one bug found on
+the way: the compare link sent the file instead of the id). Integrated: the real scanner replaced the fake; the score
+was calibrated on the demo repo (§18.7) and `Version` / `Content` gained `id` (their `path` had held the id, so the
+page showed `file#Symbol:42`).
+
+Close-out: `/simplify` (four reviewers) — fixed: the scan cache threaded through a ContextVar (now a parameter), a
+stand-in scanner left in `conftest.py`, an `importlib` loader, three placeholder grammars that disagreed (one now, test
+red first), a NUL probe and a size message written three times, the prompt / code file selection written twice, a
+second `_shape` pass per candidate, marks reading the same (commit, path) once per prompt and one text comparison
+per tag (one batch now), a quadratic filter in the prompts pane; the scan cache is bounded by the text it holds (a
+test found its hits were not refreshing recency, fixed red → green); and **a blobless cache clone fetched each source
+blob on its own** — now one batch (test: six files, one new promisor pack, red first; lite-rag's first listing 31 s →
+1.5 s). Skipped, with the reason: one shared parent-walk for the three languages' scanners (mutation-tested
+per-language behaviour, the grammars differ; not worth the risk now); one "text at a blob" abstraction over file and
+code prompts in `history.py` (a larger restructuring; the code-prompt branches are few and tested); caching scores
+(they are recomputed only for a new snapshot or tag); reading a working-copy file twice for its content (local mode,
+one file); the scanner keeping its own 1 MB guard (it is pure and must not import `history`); a shared Popen helper
+in `git.py` (the three calls differ in stdin, stderr and process group); one label helper for the pane row and the
+compare option (different formats). Codex on the whole stage diff: one finding, fixed — when a symbol's first string
+was removed, the one left took over the removed one's history (test red first; the left string is now followed by its
+text).
+
+Checks: backend ruff, format, mypy (strict) clean, 596 passed, openapi current; frontend typecheck, lint, 160
+passed, build; e2e 4 passed (new: a C# prompt listed under its file at its line, opened, its code shown, v1 → v2
+diffed; seen red by sending the file instead of the id).
+
 
 
 - **2026-12-07, builder check (subagent) of the first draft**: `--follow` misbehaves on merges; Jinja's
@@ -842,7 +879,9 @@ override both, so a repo can settle its own edge cases.
 ### 18.5 API and page
 
 - `PromptSummary` gains `id`, `kind` (`file` | `code`), `language`, `symbol`, `line`, `confidence`, `detected_by`
-  (`static` | `model` | `config`), `reasons`; `Content` gains the code context (the lines around the string).
+  (`static` | `model` | `config` | `uncertain`), `reasons`; `Content` gains the code context (the lines around the
+  string). `VersionList`, `Version` and `Content` carry both: `path` is always the **file** (at that version, after
+  renames) and `id` the prompt's id there (equal to `path` for a prompt file).
 - The prompt pane groups by file; a code prompt shows its symbol, `L42`, the language, a confidence chip and whether a
   model confirmed it; its content view shows the extracted text and, folded, the code around it.
 
@@ -854,3 +893,26 @@ override both, so a repo can settle its own edge cases.
 | **P7b** | `prompt.review` through lite-model (gateway and API backends), cache, budget, background review | FakeModel tests: uncertain → reviewed, cached (second scan makes no call), budget stops calls, a visitor request makes no call, config overrides win; one opt-in live check through llm-gateway by the owner |
 | **P7c** | demo data: a C# service with hard-coded prompts in `ppmai-prompts-sim`, deploy with the VM's llm-gateway | the demo shows the service's prompts with file and line, their history and a diff |
 
+### 18.7 As built in P7a (2026-12-07)
+
+- Scanner: `tree-sitter-language-pack` 0.13 (pinned `<1`: 1.x downloads grammars at run time, which breaks rule 8 and
+  the VM); also `.mts` / `.cts` / `.jsx` / `.cjs`. Not covered: Python `list.append` then join, TS `String.raw`, C#
+  `u8` strings; `new StringBuilder("…")`'s argument is its own candidate. A bare string statement (no target) is no
+  candidate (docstrings, `"use strict"`). CRLF becomes LF.
+- Score: integer points (no float drift at the band edges). Calibrated on the demo repo the same day: a name saying
+  "prompt" is worth 50 (other names 35), and a system-message constructor (`SystemChatMessage`,
+  `CreateSystemMessage`) counts as a `system=` keyword — one strong signal plus instructions makes a prompt, a name
+  alone stays uncertain. The "template:" reason, the variables panel and the page's placeholder marks share one
+  grammar (`template.placeholders`): `{x}`, `{a.b}`, `{0}`, `{x:N2}` / `{x,10}`, `${ x }`; not `${a + b}`.
+- Ids: a symbol whose second string appears keeps its first string's history (`(s, None)` and `(s, 1)` are the same
+  prompt). An id equal to a prompt file's path, or an earlier id, is skipped. A Python file's symbol starts with its
+  module path, so renaming a Python file starts a new history (C# / TS symbols survive a file rename).
+- History: versions are the file's main-line versions where the candidate's text changed (oldest commit kept when a
+  text repeats); tag marks compare the candidate's text, not the file's blob. The working copy works for code prompts
+  too (local sources). A file the scanner fails on is logged and lists no prompts.
+- Cache: scans by (path, blob) across snapshots and repos, bounded by the candidate text held (64 M characters, least
+  recently used out).
+- GitHub cache clones: `read_blobs` first asks which blobs are missing (`cat-file --batch-check` with
+  `GIT_NO_LAZY_FETCH=1`) and fetches them in one request (`fetch --filter=blob:none --stdin origin`, the request git's
+  lazy fetch makes per object); a failure is logged and git falls back to fetching one by one. Measured on
+  `ArthurGao/lite-rag`: first listing 31 s → 1.5 s.

@@ -14,6 +14,16 @@ from lite_prompt.sources import Repos
 from lite_prompt.tokens import FakeCounter
 from tests.repo_builder import RepoBuilder
 
+CS = """namespace Fixture.Drafting;
+
+public class DraftService
+{{
+    private const string SystemPrompt = "You are a drafting assistant. {rule} Never invent.";
+
+    public string Log(string id) => $"Draft {{id}} queued for the fixture tenant, retrying later";
+}}
+"""
+
 
 def build(root: Path) -> Path:
     if root.exists():
@@ -21,8 +31,10 @@ def build(root: Path) -> Path:
     builder = RepoBuilder(root / "fixture-prompts")
     builder.write("prompts/answer.j2", "You answer from the sources below.\n")
     builder.write("prompts/route.txt", "Pick a route.\n")
+    builder.write("src/DraftService.cs", CS.format(rule="Answer from the sources."))
     builder.commit("feat: answer prompt")
     builder.write("prompts/answer.j2", "You answer only from the sources below.\n")
+    builder.write("src/DraftService.cs", CS.format(rule="Answer only from the sources."))
     builder.commit("fix: say only")
     builder.tag("v0.1.0")
     builder.write(

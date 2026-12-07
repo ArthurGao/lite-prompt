@@ -38,3 +38,24 @@ test('P3: compare v1 and v3 shows word highlights and the new variable', async (
   await expect(page).toHaveURL(/view=unified/)
   await expect(page.locator('ins', { hasText: '语气' }).first()).toBeVisible()
 })
+
+test('P7: a prompt written in code is listed under its file, with versions and a diff', async ({ page }) => {
+  const { repo_id } = fixture()
+  await page.goto(`/#/repos/${repo_id}`)
+  const inFile = page.getByRole('list', { name: 'Prompts in src/DraftService.cs' })
+  await expect(inFile.getByRole('link')).toHaveCount(1) // the log message is not a prompt
+  await inFile.getByRole('link', { name: /DraftService\.SystemPrompt, line 5, score 0\.86, static/ }).click()
+  await expect(page).toHaveURL(/path=src%2FDraftService\.cs%23Fixture\.Drafting\.DraftService\.SystemPrompt/)
+  const versions = page.getByRole('list', { name: 'Versions' })
+  await expect(versions.getByRole('listitem')).toHaveCount(2)
+  const shown = page.getByRole('region', { name: 'Version', exact: true })
+  await expect(shown).toContainText('You are a drafting assistant. Answer only from the sources.')
+  await shown.getByText('Code around it').click()
+  await expect(shown.getByRole('list', { name: 'Code around the string' })).toContainText(
+    'private const string SystemPrompt',
+  )
+  await page.getByRole('button', { name: 'Left side: v1' }).click()
+  await page.getByRole('button', { name: 'Right side: v2' }).click()
+  await page.getByRole('link', { name: /Compare v1 → v2/ }).click()
+  await expect(page.locator('ins', { hasText: 'only' }).first()).toBeVisible()
+})

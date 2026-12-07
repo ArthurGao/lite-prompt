@@ -133,3 +133,44 @@ def test_extra_env_is_added_last(tmp_path: Path) -> None:
     exe = fake_git(tmp_path, "envgit", 'echo "proto=$GIT_ALLOW_PROTOCOL extra=$EXTRA"')
     git = Git(tmp_path, executable=exe, env={"GIT_ALLOW_PROTOCOL": "https:file", "EXTRA": "x"})
     assert "proto=https:file extra=x" in git.run("status")
+
+
+def test_read_blobs_in_one_batch(tmp_path: Path) -> None:
+    """Many blobs from one `cat-file --batch` (design §8.2): bytes as stored, None for one over
+    the limit or not a blob, each sha answered once however often it is asked."""
+    b = RepoBuilder(tmp_path / "r")
+    b.write("a.txt", "alpha\n")
+    b.write("b.txt", "x" * 100)
+    b.write("dir/c.bin", "\x00binary\n")
+    sha = b.commit("first")
+    git = Git(b.root)
+    objects = {e.path: e.object for e in git.ls_tree(sha)}
+    tree = git.run("rev-parse", f"{sha}:dir").strip()
+    got = git.read_blobs([objects["a.txt"], objects["b.txt"], objects["dir/c.bin"], tree], 50)
+    assert got == {
+        objects["a.txt"]: b"alpha\n",
+        objects["b.txt"]: None,  # 100 bytes, over the limit
+        objects["dir/c.bin"]: b"\x00binary\n",
+        tree: None,  # not a blob
+    }
+    assert git.read_blobs([objects["a.txt"]] * 3, 50) == {objects["a.txt"]: b"alpha\n"}
+    assert git.read_blobs([], 50) == {}
+
+
+def test_read_blobs_refuses_a_missing_object_and_a_non_sha(
+    built: tuple[RepoBuilder, str],
+) -> None:
+    builder, _ = built
+    git = Git(builder.root)
+    with pytest.raises(GitError, match="missing"):
+        git.read_blobs(["f" * 40], 100)
+    with pytest.raises(ValueError, match="full object name"):
+        git.read_blobs(["HEAD"], 100)
+
+
+def test_read_blobs_times_out(tmp_path: Path) -> None:
+    exe = fake_git(tmp_path, "slowgit", "sleep 5")
+    started = time.monotonic()
+    with pytest.raises(GitTimeout):
+        Git(tmp_path, executable=exe, timeout=0.2).read_blobs(["a" * 40], 100)
+    assert time.monotonic() - started < 2

@@ -60,6 +60,10 @@ export type Content = {
     blob: string | null;
     code_context?: CodeContext | null;
     /**
+     * Id
+     */
+    id: string;
+    /**
      * Path
      */
     path: string;
@@ -518,6 +522,10 @@ export type Version = {
      * Date
      */
     date: string | null;
+    /**
+     * Id
+     */
+    id: string;
     /**
      * Is Merge
      */

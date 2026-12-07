@@ -1,7 +1,7 @@
 import { render, screen } from '@testing-library/react'
 import { describe, expect, it } from 'vitest'
 import { content } from '@/test/fixtures'
-import { ContentError, PromptText, textLines } from './PromptText'
+import { ContentError, PromptText, placeholderParts, textLines } from './PromptText'
 
 describe('PromptText', () => {
   it('numbers each line and renders markup as text', () => {
@@ -11,6 +11,37 @@ describe('PromptText', () => {
     const rows = screen.getAllByRole('listitem')
     expect(rows.map((r) => r.textContent)).toEqual(['1<system>', '2  {{ question }}'])
     expect(container.querySelector('system')).toBeNull()
+  })
+
+  it('marks placeholders as text, leaving markup and JSON alone', () => {
+    const line = '<b>{doc.Title}</b> {{ q }} ${user.name} {n:N2} {"k": 1} {expr}'
+    const parts = placeholderParts(line)
+    expect(parts.filter((p) => p.placeholder).map((p) => p.text)).toEqual([
+      '{doc.Title}',
+      '{{ q }}',
+      '${user.name}',
+      '{n:N2}',
+      '{expr}',
+    ])
+    expect(parts.map((p) => p.text).join('')).toBe(line)
+
+    const { container } = render(
+      <PromptText content={content('WORKTREE', `${line}\n`)} markPlaceholders />,
+    )
+    expect(screen.getByRole('listitem').textContent).toBe(`1${line}`)
+    expect(container.querySelector('b')).toBeNull()
+    expect(
+      Array.from(container.querySelectorAll('[data-placeholder]')).map((el) => el.textContent),
+    ).toEqual(['{doc.Title}', '{{ q }}', '${user.name}', '{n:N2}', '{expr}'])
+  })
+
+  it('marks the placeholders the backend names (template.placeholders), and nothing else', () => {
+    const line = 'Ticket {0} for {name,10}: skip ${a + b} and {"k": 1}, keep ${ total }.'
+    expect(placeholderParts(line).filter((p) => p.placeholder).map((p) => p.text)).toEqual([
+      '{0}',
+      '{name,10}',
+      '${ total }',
+    ])
   })
 
   it('keeps a missing final newline and blank lines', () => {

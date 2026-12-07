@@ -6,6 +6,7 @@ filter the bare environment does not know (lite-rag's `material`, `attribute`). 
 not resolve filters, tests or globals.
 """
 
+import re
 from collections.abc import Iterable
 from dataclasses import dataclass, field
 
@@ -44,6 +45,41 @@ def analyze(text: str) -> Variables:
         dynamic_references=walker.dynamic_references,
         filters=sorted(walker.filters),
         parse_error=None,
+    )
+
+
+_NAME = r"[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*"
+# one grammar for placeholders in code, shared with the static score (code/score.py)
+SINGLE_BRACE = re.compile(rf"(?<![{{$])\{{({_NAME}|\d+)(?:[:!,][^{{}}]*)?\}}(?!\}})")
+TEMPLATE_LITERAL = re.compile(rf"\$\{{\s*({_NAME})\s*\}}")
+
+
+def placeholders(text: str) -> list[str]:
+    """Single-brace placeholders in a prompt found in code, in order, each once: `{x}`, `{a.b}`,
+    `{0}`, `{x:N2}` / `{x!r}` (format spec dropped), and a template literal's `${x}`. `{{ x }}`
+    is Jinja's and left to `analyze`; `{"key": …}` (a JSON example) is no placeholder."""
+    found = sorted(
+        [(m.start(), m[1]) for m in SINGLE_BRACE.finditer(text)]
+        + [(m.start(), m[1]) for m in TEMPLATE_LITERAL.finditer(text)]
+    )
+    return list(dict.fromkeys(name for _, name in found))
+
+
+def analyze_code(text: str) -> Variables | None:
+    """What a prompt found in code asks of its caller (design §18.4): its placeholders, plus
+    Jinja's variables when it has Jinja delimiters; None when it has neither."""
+    names = placeholders(text)
+    jinja = "{{" in text or "{%" in text
+    if not names and not jinja:
+        return None
+    base = analyze(text) if jinja else _failed(None)
+    if base.parse_error is not None:
+        return base
+    return base.model_copy(
+        update={
+            "variables": sorted(set(base.variables) | {n.split(".", 1)[0] for n in names}),
+            "attributes": sorted(set(base.attributes) | {n for n in names if "." in n}),
+        }
     )
 
 

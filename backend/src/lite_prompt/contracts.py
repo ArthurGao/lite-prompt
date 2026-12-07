@@ -92,7 +92,8 @@ class Version(_Model):
     subject: str | None
     is_merge: bool
     blob: str | None  # git blob sha of the content; None when deleted
-    path: str  # the prompt's path at this version (renames)
+    path: str  # the file the prompt lives in at this version (renames)
+    id: str  # the prompt's id at this version: `path`, or path#symbol for a prompt in code
     marks: list[Mark]
     tokens: TokenCount | None  # always None in a list: it reads no blobs (design §7); see Content
 
@@ -132,7 +133,8 @@ class CodeContext(_Model):
 
 class Content(_Model):
     at: str
-    path: str
+    path: str  # the file the text lives in at that version
+    id: str  # the prompt's id at that version (`path` for a prompt file)
     rev: Rev
     text: str
     blob: str | None

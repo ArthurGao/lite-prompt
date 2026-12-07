@@ -18,3 +18,8 @@ export function diffLayout(value: unknown): DiffLayout {
 export function fullFlag(value: unknown): 0 | 1 {
   return value === 1 || value === '1' || value === true ? 1 : 0
 }
+
+/** `uncertain=1` lists the uncertain code prompts (design §18.5); off is no param at all. */
+export function uncertainFlag(value: unknown): 1 | undefined {
+  return fullFlag(value) === 1 ? 1 : undefined
+}

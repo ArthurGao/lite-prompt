@@ -9,6 +9,7 @@ from fastapi.responses import HTMLResponse, Response
 from fastapi.staticfiles import StaticFiles
 
 from lite_prompt import __version__, tokens
+from lite_prompt.code.identity import Scanner
 from lite_prompt.contracts import (
     Content,
     Diff,
@@ -44,9 +45,11 @@ def create_app(
     origins: set[str],
     served: Served | None = None,
     counter: Counter | None = None,
+    scanner: Scanner | None = None,
 ) -> FastAPI:
     """`served`: served mode's guard settings (design §17.3); None for local mode. `counter`:
-    the token estimate (design §11); default tiktoken's o200k_base."""
+    the token estimate (design §11); default tiktoken's o200k_base. `scanner`: finds prompts in
+    source files (design §18.1); default the tree-sitter scanner."""
     app = FastAPI(
         title="lite-prompt",
         version=__version__,
@@ -90,8 +93,9 @@ def create_app(
         return repos.refresh(repo_id)
 
     # History routes (design §12). `at` is a snapshot sha this process resolved; `path` / `rev` are
-    # checked against the allow-list (§13) before any git call.
-    history = History(counter or tokens.default_counter())
+    # checked against the allow-list (§13) before any git call. A `path` is a prompt's id: a
+    # prompt file's path, or `path#symbol[@n]` for a prompt in code (§18.4; `#` URL-encoded).
+    history = History(counter or tokens.default_counter(), scanner=scanner)
 
     @app.get("/api/repos/{repo_id}/prompts", response_model=PromptList)
     def listPrompts(repo_id: str, at: str) -> PromptList:
