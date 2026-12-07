@@ -773,3 +773,84 @@ origin only, the refresh rate limit, read-only git. The password mode stays the 
 
 Per-user accounts, audit of who viewed what, a published image (GHCR), and running on any platform other than a
 Docker host. Each is a later stage on the owner's go-ahead.
+
+## 18. Prompts in code (P7; owner decisions 2026-12-07)
+
+The owner's next step: point lite-prompt at a whole project repository and have it **find every prompt by itself —
+including prompts written as strings in code** — list where each one is (file, line, symbol), and keep versions and
+diffs for them. Prompt files (§7) keep working as they do. This reverses §2's non-goal "prompts embedded in code";
+it is the situation the owner's Desertfire workstreams page describes (prompts hard-coded in a .NET service, no
+versions, invisible outside the code).
+
+Owner decisions: detection is **static analysis plus a model review** of the uncertain candidates; languages **C#,
+Python, TypeScript / JavaScript**; the model is reached **through lite-model** with both an API backend and
+llm-gateway supported; **the live demo uses the owner's llm-gateway**.
+
+### 18.1 Scanning
+
+- One parser for all three languages: tree-sitter (`tree-sitter-language-pack`), files chosen by extension
+  (`.cs`, `.py`, `.ts`, `.tsx`, `.js`, `.mjs`) under `[code] include` / `exclude` globs (defaults: everything
+  tracked, minus tests, generated code, vendored and minified files).
+- A **candidate** is a string expression: a literal of any form (C# regular / verbatim `@""` / raw `"""` /
+  interpolated `$""`; Python single / triple / f-strings; TS / JS quotes and template literals), or a concatenation /
+  join / `StringBuilder.Append` chain of them. Interpolations and non-literal parts become placeholders (`{source}`,
+  `{expr}`), so an assembled prompt reads as a template; the candidate records that it was assembled.
+- Each candidate records: path, line range, language, the **symbol** that owns it (`Namespace.Class.Method` +
+  variable / field / argument name, or `module.CONST`), the call it is passed to (if any), and its text.
+- Strings under 40 characters are never candidates (log lines, keys, paths).
+
+### 18.2 Static score
+
+A score in 0–1 from signals, each recorded as a reason shown in the UI:
+
+| Signal | Example |
+| --- | --- |
+| name | variable / field / constant / parameter named `*prompt*`, `*instruction*`, `system*`, `*template*` |
+| sink | passed to an LLM call: `messages=`, `system=`, `ChatMessage`, `SystemChatMessage`, `AddSystemMessage`, `role: "system"`, `.complete(`, `.chat(`, `.generate(` |
+| shape | several lines of instructions: "You are", "Return JSON", "Do not", numbered rules, `<tags>` around inputs |
+| template | placeholders (`{x}`, `{{x}}`, `${x}`, f-string fields) inside instruction-like text |
+| negative | SQL, HTML / XML markup, regex, URLs, file paths, user-facing UI copy in resource tables |
+
+`score ≥ 0.75` → a prompt (detected "static"); `score < 0.35` → dropped; in between → **model review** (18.3), or
+"uncertain" when no model is configured. `[code] confirm` / `ignore` lists in `.lite-prompt.toml` (by id, §18.4)
+override both, so a repo can settle its own edge cases.
+
+### 18.3 Model review
+
+- lite-model role `prompt.review` (structured output: `{is_prompt: bool, kind: "system" | "user" | "template" |
+  "other", reason: str}`); host config chooses backend and model — `gateway` (llm-gateway, the demo) or an API
+  backend (`anthropic`, `openai`). Tests use lite-model's `FakeModel`; no test ever calls a model.
+- Input: the candidate's text (capped at 4 000 characters) and 20 lines of code around it; never the whole file.
+- **Cached forever** by sha256 of (text, context, prompt version of the reviewer, model), on disk next to the cache
+  clones; a candidate is reviewed once in its life.
+- **Who triggers it**: only indexing, and indexing only runs for new commits (start-up, the timed fetch, a refresh
+  that fetched something). A visitor's request never causes a model call: a candidate not yet reviewed is shown as
+  "uncertain — review pending" and the review runs in the background. On the demo VM this keeps the rule that only
+  the owner triggers model calls (`KB/global/accounts/oracle-vm/`): only the owner pushes to the configured repos.
+- A budget per day (`[review] max_calls_per_day`, default 200); over it, candidates stay "uncertain".
+
+### 18.4 Identity and history
+
+- A code prompt's id is `path#symbol` (plus `@n` when one symbol holds several candidates, numbered in source order).
+  File prompts keep their path as id. API parameters named `path` accept either.
+- History reuses the main-line index (§8.1): at each version where the file's blob changed, the file is scanned
+  again (scans cached by blob sha) and the candidate with the same id is looked up; a version is a change of its
+  text. A file rename keeps the id's symbol and follows the path; a symbol rename starts a new history (shown, not
+  guessed).
+- Diff, template variables (for `{x}` / `{{x}}` placeholders), token estimates and marks work unchanged on the text.
+
+### 18.5 API and page
+
+- `PromptSummary` gains `id`, `kind` (`file` | `code`), `language`, `symbol`, `line`, `confidence`, `detected_by`
+  (`static` | `model` | `config`), `reasons`; `Content` gains the code context (the lines around the string).
+- The prompt pane groups by file; a code prompt shows its symbol, `L42`, the language, a confidence chip and whether a
+  model confirmed it; its content view shows the extracted text and, folded, the code around it.
+
+### 18.6 Stages
+
+| Stage | Scope | Acceptance |
+| --- | --- | --- |
+| **P7a** | scanner (three languages), static score, `[code]` config, ids, history of code prompts, API fields, page | per-language tables of real-world shapes (verbatim / raw / interpolated / concatenated / StringBuilder / f-string / template literal) with expected text, placeholders, symbol and line; score tables with reasons; a scripted repo whose C# prompt changes, moves within the file, and the file renames; read-only and allow-list tests extended to ids; e2e: a code prompt listed with its file and line, opened, diffed |
+| **P7b** | `prompt.review` through lite-model (gateway and API backends), cache, budget, background review | FakeModel tests: uncertain → reviewed, cached (second scan makes no call), budget stops calls, a visitor request makes no call, config overrides win; one opt-in live check through llm-gateway by the owner |
+| **P7c** | demo data: a C# service with hard-coded prompts in `ppmai-prompts-sim`, deploy with the VM's llm-gateway | the demo shows the service's prompts with file and line, their history and a diff |
+
