@@ -70,7 +70,8 @@ Owner decisions (2026-12-07):
 
 ### Non-goals
 
-- **Editing, committing, opening PRs.** Read-only, decided by the owner.
+- **Editing, committing, opening PRs.** Read-only, decided by the owner. Drafts (§21) are edited in the browser and
+  never reach a repository.
 - Comparing prompts across two repositories.
 - Prompts embedded in code as string literals (glassdesk's `agent.py`). Only files.
 - Serving prompts to applications at runtime (no Langfuse-style fetch API).
@@ -400,6 +401,7 @@ committed, checked in pytest).
 | `GET /api/repos/{repo_id}/diff?at=&left_path=&left_rev=&right_path=&right_rev=&context=` | §9 + §10 + token delta |
 | `GET /api/repos/{repo_id}/merge?at=&path=&rev=` | P6: branch commits behind a merge version (§8.5) |
 | `POST /api/assist/check`, `POST /api/repos/{repo_id}/assist` | P9: the prompt assistant (§20.4) |
+| `POST /api/repos/{repo_id}/draft/{diff,analyze,patch}` | P9: drafts kept in the browser (§21.3) |
 
 A `repo_id` is valid only after the repo was opened in this process (or is in the recent list, which re-opens it).
 `at` is required on history endpoints and must be a snapshot this process resolved for that repo (kept per repo,
@@ -1230,8 +1232,8 @@ A follow-up uses `text()`, capped at 4 000 characters shown.
 
 ### 20.9 Calls made by the designer (owner may override)
 
-- **Body size**: the guard's 4 KB cap on a POST body (§13.2) becomes 8 KB for `/assist` only (a 1 000-character
-  question in 4-byte characters plus paths); every other POST keeps 4 KB.
+- **Body size**: the guard's 4 KB cap on a POST body (§13.2) becomes 512 KB for `/assist` and `/draft/*` only (a draft
+  side, §21.3); every other POST keeps 4 KB.
 - **Working copy**: a `WORKTREE` side has no blob, so `answer_id` hashes that side's text instead.
 - **Follow-ups are checked by `answer_id` alone**: the stored record holds the data block that passed the allow-list
   when it was made, so a follow-up after a restart or a refresh (its `at` gone) still works; the order of checks for
@@ -1244,3 +1246,91 @@ A follow-up uses `text()`, capped at 4 000 characters shown.
   (the daily budget bounds their growth).
 - Code kept in `localStorage` rather than `sessionStorage`, so a link opened in a new tab keeps working during a demo.
 - The feature is one stage (P9), built as a vertical slice: backend and panel together.
+
+## 21. Drafts (P9; owner decision 2026-12-07)
+
+For the demo the owner wants to edit and add prompts on the page. Of four levels considered — (0) drafts kept in the
+browser, (1) writing the file in a local repo, (2) a branch and commit made with git plumbing, (3) a pull request on
+GitHub through per-user OAuth — the owner picked **level 0**, built in P9 together with the assistant (§20).
+Levels 1–3 write to a repository and stay non-goals (§2) until the owner decides otherwise.
+
+A **draft** is text the visitor edits on the page: an edit of a prompt (based on one of its versions) or a new prompt
+(a name and a path, no base). It lives **only in the visitor's browser** (`localStorage`); lite-prompt never writes
+it to the repo, the cache or the server's disk. The server only computes on it: diff, template variables, token
+estimate, a patch to download, and the assistant (§20).
+
+### 21.1 Goals, non-goals, anti-goals
+
+Goals:
+
+- **Edit** a prompt from its content view: the editor opens on the version shown; the draft records that version as
+  its base.
+- **New prompt**: "New draft" in the prompts pane takes a path (e.g. `prompts/summary.txt`) and opens an empty editor.
+- A draft is a pseudo-version: a "Draft" row on top of the versions pane (above `WORKTREE`), L / R selectable, so it
+  compares with any version through the normal compare page — word highlights, variable chips, token delta.
+- Export: Copy text, Download the file, and for a prompt **file** Download a patch that `git apply` accepts (edit:
+  base → draft; new: a new-file patch at the draft's path).
+- Assistant on a draft: Suggest improvements on the draft; Review this change with the draft as a side. On an
+  assistant answer with a rewrite, **Use as draft** puts the rewrite into the draft (replacing its text after an
+  in-app confirmation when the draft already has edits).
+
+Non-goals: saving drafts on the server or sharing them by link, several drafts per prompt, editing a prompt in code
+back into its source (its draft exports text only; re-escaping into C# / TS / Python strings is out of scope),
+renaming or deleting prompts, merging a draft with a newer version.
+
+Anti-goals:
+
+- Anything that looks committed: every draft surface says **"Draft — only in this browser, not in git"**.
+- A draft lost without the visitor's action (closing the tab keeps it; only Discard or Forget removes it).
+- A server path that writes draft text anywhere (disk, log, cache), or a draft endpoint that reads a file outside
+  the allow-list (§13): a draft's typed path is a label in a patch, never opened.
+- The frontend computing a diff (rule 4): draft diffs come from the server like every other diff.
+
+### 21.2 Storage (browser)
+
+- One draft per prompt per repo, plus any number of new-prompt drafts. Key: `lite-prompt:draft:<source>@<ref>:<prompt
+  id>` (new: `…:new:<path>`), using what survives a server restart (source and ref), never the process's ids.
+- Value: `{text, base: {path, rev, number} | null, created, updated}`; saved on edit (debounced 500 ms).
+- A draft text is at most **100 000 characters**; the editor refuses more and says so.
+- Base gone (the base sha is no longer in the prompt's versions, e.g. after a force-push): the draft stays, with "base
+  v3 is no longer on the main line"; it compares with any version as usual; the patch is then made against the
+  newest version and says so.
+
+### 21.3 API
+
+A side in a draft request is either a known version `{path, rev}` (allow-listed exactly as `/diff`, §13) or a draft
+`{text, path}` (`path` is a label: relative, no `..`, no leading `/`, ≤ 255 characters, never opened).
+
+- `POST /api/repos/{repo_id}/draft/diff` `{at, left, right, context}` → `Diff` (the same model as `GET /diff`).
+- `POST /api/repos/{repo_id}/draft/analyze` `{at, path, text}` → `{tokens, variables}` for the editor's live footer.
+- `POST /api/repos/{repo_id}/draft/patch` `{at, base: {path, rev} | null, path, text}` → `text/x-diff` with
+  `Content-Disposition: attachment`; refused (400 `not_a_file`) for a prompt in code.
+- `POST /api/repos/{repo_id}/assist` (§20.4): a side may be a draft; the `improve` task takes `{text, path}` in place
+  of `{path, rev}`. `answer_id` hashes a draft's text (as for `WORKTREE`).
+- Limits: a request body of up to **512 KB** on `/draft/*` and `/assist` (the guard's 4 KB stays for every other POST,
+  §13.2); 400 `draft_too_large` past 100 000 characters; served mode, 60 draft requests per IP per minute (429
+  `rate_limited`). No draft request touches git beyond what its known side needs; none calls a model except
+  `/assist`.
+- The usual POST rules apply (page token or the CORS origin, §17.6).
+
+### 21.4 Page
+
+- Content view: **Edit** (opens the draft, creating it from the version shown). Prompts pane: **New draft**, and
+  prompts with a draft carry a "draft" chip; new-prompt drafts list under "Drafts".
+- Editor: mono textarea with line numbers, the "only in this browser" banner, live footer (≈ tokens, variables added /
+  removed against the base), and Compare with base, Copy, Download, Download patch, Discard (in-app dialog, never
+  `window.confirm`).
+- Compare URLs name a draft side as `rev=DRAFT`; the page fills in the text from storage. A compare link opened
+  where the draft does not exist shows "this draft lives in another browser".
+- The assistant panel (§20.7) shows on the editor too, with Suggest improvements and Review this change (base →
+  draft).
+
+### 21.5 Stage
+
+P9 covers §20 and §21, built as three vertical slices, each with its tests and close-out:
+
+| Slice | Scope | Acceptance |
+| --- | --- | --- |
+| **P9a Drafts** | §21.2–21.4 without the assistant: storage, editor, Draft row, draft diff / analyze / patch | pure tests: draft vs version diff equals `GET /diff` on the same texts; patch applies with `git apply --check` to a fixture repo (edit and new file), a path with `..` → 400, a code prompt → 400 `not_a_file`; body cap 512 KB on `/draft/*` only (a 5 KB POST elsewhere → 413); a draft request writes nothing (cache dir listing unchanged); frontend: draft saved and restored after reload, Discard through the dialog, 100 000-character cap, base-gone notice; e2e: Edit → change a word → Compare with base shows the word highlight → Download patch |
+| **P9b Assistant** | §20 on versions | §20.8's list |
+| **P9c Together** | assistant on drafts, Use as draft | a draft side in `/assist` (answer_id hashes text, the allow-list still checks the known side); Use as draft replaces the text after the dialog; e2e: Suggest improvements → Use as draft → Review this change → verdict |
