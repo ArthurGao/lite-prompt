@@ -1,6 +1,6 @@
 import { useQuery } from '@tanstack/react-query'
 import { Link, Outlet, createRootRoute, useMatch } from '@tanstack/react-router'
-import { apiBase, signOut } from '@/lib/api'
+import { apiBase, publicAccess, signOut } from '@/lib/api'
 import { shortSha } from '@/lib/format'
 import { repoQuery } from '@/lib/queries'
 
@@ -49,7 +49,7 @@ function Shell() {
             lite-prompt
           </Link>
           {repoMatch && <RepoCrumbs repoId={repoMatch.params.repoId} at={repoMatch.search.at} />}
-          {apiBase() && (
+          {apiBase() && !publicAccess() && (
             <button
               type="button"
               onClick={() => void signOut()}

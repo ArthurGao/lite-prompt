@@ -1,7 +1,8 @@
 /**
  * Vercel Routing Middleware (design §17.6): every page needs a valid session cookie from
  * `/login`; only the login page, the sign-in functions and static assets pass without one.
- * Without SESSION_SECRET the site is closed (503), never open.
+ * Without SESSION_SECRET the site is closed (503), never open — unless the deployment says,
+ * exactly, `VITE_PUBLIC_ACCESS=true` (a public demo: the owner's decision of 2026-12-07).
  */
 import { next } from '@vercel/functions/middleware'
 import { SESSION_COOKIE, readCookie, verifySession } from './src/lib/gate.js'
@@ -24,6 +25,7 @@ function isPublic(pathname: string): boolean {
 
 /** The gate's decision: null lets the request through, a Response answers it. */
 export async function gate(request: Request, env: Env, nowSeconds: number): Promise<Response | null> {
+  if (env.VITE_PUBLIC_ACCESS === 'true') return null
   const secret = env.SESSION_SECRET
   if (!secret) {
     return new Response('Sign-in is not configured.', {

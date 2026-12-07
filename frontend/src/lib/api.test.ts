@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createClient, createConfig } from '@/client/client'
 import { listRepos } from '@/client/sdk.gen'
-import { apiBase, configureApi, signOut } from './api'
+import { apiBase, configureApi, publicAccess, signOut } from './api'
 import { CREDENTIAL_KEY, encodeCredential } from './credential'
 
 const API = 'https://lite-prompt.api.test'
@@ -96,5 +96,27 @@ describe('API origin and credential (design §17.6)', () => {
     expect(sessionStorage.getItem(CREDENTIAL_KEY)).toBeNull()
     expect(fetchMock).toHaveBeenCalledWith('/api/auth/logout', { method: 'POST' })
     expect(navigate).toHaveBeenCalledExactlyOnceWith('/login')
+  })
+})
+
+describe('public access (no sign-in)', () => {
+  it('reads VITE_PUBLIC_ACCESS exactly', () => {
+    vi.stubEnv('VITE_PUBLIC_ACCESS', 'true')
+    expect(publicAccess()).toBe(true)
+    vi.stubEnv('VITE_PUBLIC_ACCESS', 'yes')
+    expect(publicAccess()).toBe(false)
+  })
+
+  it('calls the API origin with no credential and never sends anyone to /login', async () => {
+    const client = createClient(createConfig())
+    const navigate = vi.fn()
+    configureApi(client, API, navigate, { publicAccess: true })
+    sessionStorage.setItem(CREDENTIAL_KEY, encodeCredential('demo', 'x'))
+    const fetchMock = stubFetch(401)
+    await listRepos({ client })
+    const request = sent(fetchMock)
+    expect(request.url).toBe(`${API}/api/repos`)
+    expect(request.headers.get('authorization')).toBeNull()
+    expect(navigate).not.toHaveBeenCalled()
   })
 })

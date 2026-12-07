@@ -36,11 +36,13 @@ services:
     environment:
       DOMAIN: ${DOMAIN:?set DOMAIN in .env}
       CORS_ORIGIN: ${CORS_ORIGIN:-https://cors.invalid}
-      BASIC_AUTH_USER: ${BASIC_AUTH_USER:?set BASIC_AUTH_USER in .env}
-      BASIC_AUTH_HASH: ${BASIC_AUTH_HASH:?set BASIC_AUTH_HASH in .env}
+      # empty only with CADDYFILE=./Caddyfile.public; without them the default Caddyfile answers
+      # 401 to every request, empty credentials included (checked 2026-12-07: closed, never open)
+      BASIC_AUTH_USER: ${BASIC_AUTH_USER:-}
+      BASIC_AUTH_HASH: ${BASIC_AUTH_HASH:-}
       LITE_PROMPT_PROXY_SECRET: ${LITE_PROMPT_PROXY_SECRET:?set LITE_PROMPT_PROXY_SECRET in .env}
     volumes:
-      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - ${CADDYFILE:-./Caddyfile}:/etc/caddy/Caddyfile:ro
       - caddy_data:/data
       - caddy_config:/config
     cap_drop:

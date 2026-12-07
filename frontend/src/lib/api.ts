@@ -10,6 +10,14 @@ export function apiBase(): string | null {
   return base ? base.replace(/\/+$/, '') : null
 }
 
+/**
+ * A public deployment (build-time `VITE_PUBLIC_ACCESS=true`, exactly): no sign-in, no credential;
+ * the API behind it is public too (design §17.6, the owner's interview demo).
+ */
+export function publicAccess(): boolean {
+  return import.meta.env.VITE_PUBLIC_ACCESS === 'true'
+}
+
 /** The login page that returns to `path` after signing in. */
 export function loginUrl(path: string): string {
   return `/login?next=${encodeURIComponent(path)}`
@@ -28,9 +36,11 @@ export function configureApi(
   client: Client,
   base: string | null,
   navigate: (url: string) => void = (url) => window.location.assign(url),
+  options: { publicAccess?: boolean } = {},
 ): void {
   if (!base) return
   client.setConfig({ baseUrl: base })
+  if (options.publicAccess) return // nothing to send, nowhere to sign in
   client.interceptors.request.use((request) => {
     const credential = readCredential()
     if (credential) request.headers.set('Authorization', `Basic ${credential}`)

@@ -738,6 +738,13 @@ and `reverse_proxy lite-prompt:8780` are unchanged.
   sign-in, as before.
 - One credential, two gates (Vercel's sign-in, Caddy's basic auth): rotate both together.
 
+**Public demo (owner decision 2026-12-07)**: the deployment in use is shown to interviewers and nothing on it
+costs anything (read-only, public repos, no model calls), so it runs **without any password**:
+`VITE_PUBLIC_ACCESS=true` (exactly; any other value keeps the gate) opens the Vercel middleware and stops the page
+from sending a credential or going to `/login`; the VM uses `deploy/Caddyfile.public` (`CADDYFILE` in `.env`), the
+default Caddyfile without `basic_auth`. Unchanged: the proxy secret, Host and Origin checks, CORS for the page's
+origin only, the refresh rate limit, read-only git. The password mode stays the default.
+
 ### 17.7 Not in P5
 
 Per-user accounts, audit of who viewed what, a published image (GHCR), and running on any platform other than a

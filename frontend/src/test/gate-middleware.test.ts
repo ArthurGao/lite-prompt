@@ -65,3 +65,17 @@ describe('middleware gate', () => {
     expect((await middleware(request('/'))).status).toBe(302)
   })
 })
+
+describe('public access (owner decision 2026-12-07: an interview demo, no sign-in)', () => {
+  it('opens every path when VITE_PUBLIC_ACCESS is "true", with no secret needed', async () => {
+    for (const path of ['/', '/?x=1', '/login', '/assets/index-abc.js']) {
+      expect(await gate(request(path), { VITE_PUBLIC_ACCESS: 'true' }, NOW)).toBeNull()
+    }
+  })
+
+  it('stays closed for any other value: the opening is explicit', async () => {
+    for (const value of ['1', 'yes', 'TRUE ', '']) {
+      expect((await gate(request('/'), { VITE_PUBLIC_ACCESS: value }, NOW))?.status).toBe(503)
+    }
+  })
+})
