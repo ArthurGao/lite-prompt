@@ -19,7 +19,7 @@ Served (a few people behind Caddy with one password): see [`deploy/README.md`](d
 liteprompt serve --config lite-prompt.toml   # in the container; Caddy in front
 ```
 
-Demo: **https://lite-prompt.vercel.app** (public, read-only; four of the owner's public repos).
+Demo: **https://lite-prompt.vercel.app** (public, read-only). First repo: [ppmai-prompts-sim](https://github.com/ArthurGao/ppmai-prompts-sim), a simulated prompt history built for the demo (renames, a merged PR, release tags, a variable rename, Chinese edits, a model upgrade, a rollback); then four of the owner's own repos.
 
 Status: **P0–P5b done** — prompts, versions with release marks, the working copy, any-two-version diffs (word
 level, Chinese-aware), template variables, token estimates, GitHub sources and a served deployment behind Caddy
