@@ -1,11 +1,12 @@
-"""Read-only guarantee (design §8.6, AGENTS.md rule 1): a full API walk leaves `.git/` byte- and
-mtime-identical, and a repository-configured fsmonitor hook never runs."""
+"""Read-only guarantee (design §8.6, §21, AGENTS.md rule 1): a full API walk, the draft routes
+included, leaves `.git/` byte- and mtime-identical, and a repository-configured fsmonitor hook
+never runs."""
 
 import os
 import stat
 from pathlib import Path
 
-from tests.api import open_api
+from tests.api import BASE, TOKEN, open_api
 from tests.scenarios import build_scenario
 
 
@@ -45,6 +46,22 @@ def test_full_walk_writes_nothing(tmp_path: Path) -> None:
             api.get("content", at=at, path=version["path"], rev=version["rev"])
             reads += 1
     assert reads == 7 + 1 + 1 + 1  # answer (7 + WORKTREE), gone, moved (deleted row skipped)
+    # the draft routes (design §21.3), on a version and on the working copy
+    write = {"origin": BASE, "x-lite-prompt-token": TOKEN}
+    draft = {"path": "prompts/answer.j2", "text": "Hi {{ name }}, a draft\n"}
+    drafts = 0
+    for rev in (scenario.shas["evil"], "WORKTREE"):
+        known = {"path": "prompts/answer.j2", "rev": rev}
+        for route, body in (
+            ("diff", {"at": at, "left": known, "right": draft}),
+            ("analyze", {"at": at, **draft}),
+            ("patch", {"at": at, "base": known, **draft}),
+            ("patch", {"at": at, "base": None, "path": "prompts/new.md", "text": "New\n"}),
+        ):
+            r = api.client.post(f"{api.base}/draft/{route}", json=body, headers=write)
+            assert r.status_code == 200, (route, r.text)
+            drafts += 1
+    assert drafts == 8
 
     assert not marker.exists(), "the repository's fsmonitor hook ran"
     assert tree_state(b.root / ".git") == before

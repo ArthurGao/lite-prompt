@@ -25,6 +25,13 @@ describe('DiffSummaryLine', () => {
     expect(screen.getByLabelText('Diff summary')).toHaveTextContent('2222222 → 3333333')
     expect(screen.getByText('vars unchanged')).toBeInTheDocument()
   })
+
+  it('names a draft side "Draft" (the API echoes its label, never a rev)', () => {
+    const [, , v2] = versions.versions
+    const drafted = { ...diff, right: { path: 'prompts/answer.j2', draft: true as const } }
+    render(<DiffSummaryLine diff={drafted} left={v2} right={undefined} />)
+    expect(screen.getByLabelText('Diff summary').textContent).toMatch(/^v2 2222222 → Draft\|/)
+  })
 })
 
 describe('DiffNotices', () => {

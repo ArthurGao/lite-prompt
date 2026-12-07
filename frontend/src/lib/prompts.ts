@@ -1,4 +1,4 @@
-import type { PromptSummary } from '@/client/types.gen'
+import type { PromptSummary, Version } from '@/client/types.gen'
 
 /*
  * Prompt files and prompts found as strings in code (design §18). A prompt is selected, queried,
@@ -73,4 +73,9 @@ export function groupPrompts(prompts: PromptSummary[]): PromptGroup[] {
 export function matchesFilter(prompt: PromptSummary, needle: string): boolean {
   if (!needle) return true
   return [prompt.path, prompt.symbol ?? '', prompt.id].some((s) => s.toLowerCase().includes(needle))
+}
+
+/** The version with this `rev` in a prompt's version list, if any. */
+export function versionByRev(versions: readonly Version[] | undefined, rev: string | undefined): Version | undefined {
+  return rev === undefined ? undefined : versions?.find((v) => v.rev === rev)
 }

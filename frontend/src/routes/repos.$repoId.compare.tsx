@@ -1,12 +1,16 @@
-import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { type UseQueryResult, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link, createFileRoute, useNavigate } from '@tanstack/react-router'
-import type { PromptSummary, Version } from '@/client/types.gen'
+import { type ReactNode, useMemo } from 'react'
+import type { Diff, PromptSummary, Version } from '@/client/types.gen'
 import { DiffNotices, DiffSummaryLine } from '@/components/DiffSummary'
 import { DiffView } from '@/components/DiffView'
-import { LoadError, Loading, MarkChip, WorktreeBadge } from '@/components/ui'
+import { BaseProblems } from '@/components/DraftEditor'
+import { LoadError, Loading, MarkChip, Notice, WorktreeBadge } from '@/components/ui'
+import { describeBase, useDraftBase } from '@/lib/draftBase'
+import { DRAFT, DRAFT_ELSEWHERE, DRAFT_LABEL, draftKey, useDraft, withBaseNewlines } from '@/lib/drafts'
 import { relativeAge, versionLabel, versionSha } from '@/lib/format'
-import { fullSymbol, groupPrompts, isUncertain } from '@/lib/prompts'
-import { WORKTREE, diffQuery, promptsQuery, versionsQuery } from '@/lib/queries'
+import { fullSymbol, groupPrompts, isUncertain, versionByRev } from '@/lib/prompts'
+import { type DiffSides, WORKTREE, diffQuery, draftDiffQuery, promptsQuery, versionsQuery } from '@/lib/queries'
 import { type DiffLayout, diffLayout, fullFlag, optionalString } from '@/lib/search'
 import { useSnapshot } from '@/lib/snapshot'
 
@@ -22,7 +26,8 @@ type CompareSearch = {
 
 /**
  * Compare two versions — of one prompt or of two (design §9): summary line, side-by-side or
- * unified, whole file on `full=1`. Both sides and the layout live in the URL.
+ * unified, whole file on `full=1`. Both sides and the layout live in the URL. A side may be the
+ * prompt's draft (`rev=DRAFT`, design §21.4), its text read from this browser; at most one may.
  */
 export const Route = createFileRoute('/repos/$repoId/compare')({
   validateSearch: (search: Record<string, unknown>): CompareSearch => ({
@@ -43,7 +48,8 @@ function ComparePage() {
   const search = Route.useSearch()
   const { at } = useSnapshot()
   const { left_path, left_rev, right_path, right_rev } = search
-  const complete = left_path && left_rev && right_path && right_rev
+  // two draft sides are refused in the right side's picker (§21.6); the page waits for a version
+  const complete = left_path && left_rev && right_path && right_rev && !(left_rev === DRAFT && right_rev === DRAFT)
   return (
     <div className="min-h-0 flex-1 overflow-y-auto px-4.5 pb-6">
       <div className="flex flex-col gap-2.5 pt-3.5">
@@ -65,19 +71,28 @@ function ComparePage() {
           <LayoutToggle />
         </div>
         <div className="flex flex-wrap items-center gap-x-5 gap-y-2">
-          <SidePicker side="left" path={left_path} rev={left_rev} />
-          <SidePicker side="right" path={right_path} rev={right_rev} />
+          <SidePicker side="left" path={left_path} rev={left_rev} otherRev={right_rev} />
+          <SidePicker side="right" path={right_path} rev={right_rev} otherRev={left_rev} />
         </div>
-        {complete ? (
-          <CompareBody
+        {!complete ? (
+          <p className="text-ink-2">Pick a prompt and a version for both sides.</p>
+        ) : left_rev === DRAFT || right_rev === DRAFT ? (
+          <DraftCompare
+            repoId={repoId}
+            at={at}
+            sides={{ leftPath: left_path, leftRev: left_rev, rightPath: right_path, rightRev: right_rev }}
+            side={left_rev === DRAFT ? 'left' : 'right'}
+            layout={search.view}
+            full={search.full === 1}
+          />
+        ) : (
+          <KnownCompare
             repoId={repoId}
             at={at}
             sides={{ leftPath: left_path, leftRev: left_rev, rightPath: right_path, rightRev: right_rev }}
             layout={search.view}
             full={search.full === 1}
           />
-        ) : (
-          <p className="text-ink-2">Pick a prompt and a version for both sides.</p>
         )}
       </div>
     </div>
@@ -141,11 +156,23 @@ function codeOptionLabel(prompt: PromptSummary): string {
 
 /**
  * Choose a prompt (by id) and one of its versions for one side; a new prompt starts at its newest
- * version. Prompt files are listed by path, code prompts by symbol under their file.
+ * version. Prompt files are listed by path, code prompts by symbol under their file. The prompt's
+ * draft in this browser is offered first, unless the other side is already a draft (§21.6).
  */
-function SidePicker({ side, path, rev }: { side: SideName; path?: string; rev?: string }) {
+function SidePicker({
+  side,
+  path,
+  rev,
+  otherRev,
+}: {
+  side: SideName
+  path?: string
+  rev?: string
+  otherRev?: string
+}) {
   const { repoId } = Route.useParams()
-  const { at } = useSnapshot()
+  const { repo, at } = useSnapshot()
+  const [draft] = useDraft(draftKey(repo, path ?? ''))
   const navigate = useNavigate({ from: Route.fullPath })
   const queryClient = useQueryClient()
   const prompts = useQuery(promptsQuery(repoId, at))
@@ -169,6 +196,7 @@ function SidePicker({ side, path, rev }: { side: SideName; path?: string; rev?: 
   const label = side === 'left' ? 'Left' : 'Right'
   const promptOptions: PromptSummary[] = prompts.data?.prompts ?? []
   const known = path === undefined || promptOptions.some((p) => p.id === path)
+  const versionList = versions.data?.versions ?? []
   return (
     <fieldset className="flex flex-wrap items-center gap-1.5">
       <legend className={`float-left mr-1 font-semibold ${SIDE_COLOUR[side]}`}>{label}</legend>
@@ -205,7 +233,12 @@ function SidePicker({ side, path, rev }: { side: SideName; path?: string; rev?: 
         className="mono rounded border border-rule-strong bg-raised px-1.5 py-0.5"
       >
         {rev === undefined && <option value="">choose a version…</option>}
-        {(versions.data?.versions ?? [])
+        {(draft || rev === DRAFT) && (
+          <option value={DRAFT} disabled={otherRev === DRAFT && rev !== DRAFT}>
+            {DRAFT_LABEL} · {draft ? describeBase(draft.base, versions.data?.versions) : 'not in this browser'}
+          </option>
+        )}
+        {versionList
           .filter((v) => v.kind !== 'deleted')
           .map((v) => (
             <option key={v.rev} value={v.rev}>
@@ -215,6 +248,11 @@ function SidePicker({ side, path, rev }: { side: SideName; path?: string; rev?: 
           ))}
       </select>
       {versions.isError && <span className="text-del-text">versions unavailable</span>}
+      {side === 'right' && rev === DRAFT && otherRev === DRAFT && (
+        <span role="alert" className="text-del-text">
+          Only one side of a compare can be a draft; pick a version for the other side.
+        </span>
+      )}
     </fieldset>
   )
 }
@@ -234,35 +272,113 @@ function SideHeader({ version }: { version: Version | undefined }) {
   )
 }
 
-function CompareBody({
-  repoId,
-  at,
-  sides,
-  layout,
-  full,
-}: {
+type CompareProps = {
   repoId: string
   at: string
-  sides: { leftPath: string; leftRev: string; rightPath: string; rightRev: string }
+  sides: DiffSides
   layout: DiffLayout
   full: boolean
-}) {
+}
+
+/** Two known versions (`GET /diff`). */
+function KnownCompare({ repoId, at, sides, layout, full }: CompareProps) {
   const diff = useQuery(diffQuery(repoId, at, sides, full))
   const leftVersions = useQuery(versionsQuery(repoId, at, sides.leftPath))
   const rightVersions = useQuery(versionsQuery(repoId, at, sides.rightPath))
-  const leftVersion = leftVersions.data?.versions.find((v) => v.rev === sides.leftRev)
-  const rightVersion = rightVersions.data?.versions.find((v) => v.rev === sides.rightRev)
+  const leftVersion = versionByRev(leftVersions.data?.versions, sides.leftRev)
+  const rightVersion = versionByRev(rightVersions.data?.versions, sides.rightRev)
+  return (
+    <CompareView
+      diff={diff}
+      left={leftVersion}
+      right={rightVersion}
+      headers={{ left: <SideHeader version={leftVersion} />, right: <SideHeader version={rightVersion} /> }}
+      layout={layout}
+      full={full}
+    />
+  )
+}
 
+/**
+ * A known version and the draft on `side` (`POST /draft/diff`): the draft is read from this
+ * browser, the only one that has it, and sent in its base's newline style, as the editor sends it.
+ * A base that cannot be read leaves that style unknown: the page says why and asks for nothing.
+ */
+function DraftCompare({ repoId, at, sides, side, layout, full }: CompareProps & { side: SideName }) {
+  const { repo } = useSnapshot()
+  const path = side === 'left' ? sides.leftPath : sides.rightPath
+  const known = side === 'left' ? { path: sides.rightPath, rev: sides.rightRev } : { path: sides.leftPath, rev: sides.leftRev }
+  const [draft] = useDraft(draftKey(repo, path))
+  const base = useDraftBase(repoId, at, draft?.base ?? null)
+  const text = useMemo(() => withBaseNewlines(draft?.text ?? '', base.baseText), [draft, base.baseText])
+  const ready = draft !== null && (draft.base === null || base.baseText !== null)
+  const diff = useQuery(draftDiffQuery(repoId, at, ready ? known : undefined, { side, path, text }, full))
+  const versions = useQuery(versionsQuery(repoId, at, known.path))
+  const version = versionByRev(versions.data?.versions, known.rev)
+  if (!draft) return <Notice tone="warn">{DRAFT_ELSEWHERE}</Notice>
+
+  const draftHeader = (
+    <span data-testid="draft-side-header">
+      {DRAFT_LABEL} · {describeBase(draft.base, base.versions)}
+    </span>
+  )
+  const knownHeader = <SideHeader version={version} />
+  return (
+    <>
+      <Notice tone="warn">
+        <span>Draft — only in this browser, not in git</span>
+        <Link
+          to="/repos/$repoId/draft"
+          params={{ repoId }}
+          search={{ at, path }}
+          className="underline underline-offset-2"
+        >
+          Edit draft
+        </Link>
+      </Notice>
+      {base.broken ? (
+        <BaseProblems base={base} />
+      ) : (
+        <CompareView
+          diff={diff}
+          left={side === 'left' ? undefined : version}
+          right={side === 'right' ? undefined : version}
+          headers={
+            side === 'left' ? { left: draftHeader, right: knownHeader } : { left: knownHeader, right: draftHeader }
+          }
+          layout={layout}
+          full={full}
+        />
+      )}
+    </>
+  )
+}
+
+function CompareView({
+  diff,
+  left,
+  right,
+  headers,
+  layout,
+  full,
+}: {
+  diff: UseQueryResult<Diff>
+  left: Version | undefined
+  right: Version | undefined
+  headers: { left: ReactNode; right: ReactNode }
+  layout: DiffLayout
+  full: boolean
+}) {
   if (diff.isPending) return <Loading what="the diff" />
   if (diff.isError) return <LoadError what="the diff" error={diff.error} />
   return (
     <>
-      <DiffSummaryLine diff={diff.data} left={leftVersion} right={rightVersion} />
+      <DiffSummaryLine diff={diff.data} left={left} right={right} />
       <DiffNotices diff={diff.data} />
       <DiffView
         diff={diff.data}
         layout={layout}
-        headers={{ left: <SideHeader version={leftVersion} />, right: <SideHeader version={rightVersion} /> }}
+        headers={headers}
         expand={
           full ? undefined : (
             <Link

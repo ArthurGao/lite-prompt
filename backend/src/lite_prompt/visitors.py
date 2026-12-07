@@ -45,13 +45,20 @@ BUSY = "another repository is being cloned; try again shortly"
 
 
 class RateLimiter:
-    """At most `limit` hits per key in any `window` seconds (a sliding window)."""
+    """At most `limit` hits per key in any `window` seconds (a sliding window). `message`: what
+    a refused hit says (RateLimited, 429)."""
 
     def __init__(
-        self, limit: int, window: float = HOUR, clock: Callable[[], float] = time.time
+        self,
+        limit: int,
+        window: float = HOUR,
+        *,
+        message: str,
+        clock: Callable[[], float] = time.time,
     ) -> None:
         self.limit = limit
         self.window = window
+        self.message = message
         self.clock = clock
         self._hits: dict[str, deque[float]] = {}
         self._lock = threading.Lock()
@@ -63,8 +70,8 @@ class RateLimiter:
             if len(self._hits) >= MAX_CLIENTS and key not in self._hits:
                 for idle in [k for k, q in self._hits.items() if q[-1] <= now - self.window]:
                     del self._hits[idle]
-                # still full: forget the addresses whose last open is oldest (Codex P8); one of
-                # them may open again sooner than its limit allows, the table stays bounded
+                # still full: forget the keys whose last hit is oldest (Codex P8); one of them
+                # may come back sooner than its limit allows, the table stays bounded
                 while len(self._hits) >= MAX_CLIENTS:
                     oldest = min(self._hits, key=lambda k: self._hits[k][-1])
                     del self._hits[oldest]
@@ -72,10 +79,7 @@ class RateLimiter:
             while hits and hits[0] <= now - self.window:
                 hits.popleft()
             if len(hits) >= self.limit:
-                raise RateLimited(
-                    f"at most {self.limit} repositories an hour can be opened from one address; "
-                    "try again later"
-                )
+                raise RateLimited(self.message)
             hits.append(now)
 
 
@@ -88,7 +92,13 @@ class Visitors:
         self.repos = repos
         self.config = config
         self.clock = clock
-        self.limiter = RateLimiter(config.opens_per_ip_per_hour, clock=clock)
+        limit = config.opens_per_ip_per_hour
+        self.limiter = RateLimiter(
+            limit,
+            message=f"at most {limit} repositories an hour can be opened from one address; "
+            "try again later",
+            clock=clock,
+        )
         self.path = repos.github_settings.cache_dir / VISITORS_FILE
         repos.visitor_max_bytes = config.max_clone_mb * MB
         self._slot: str | None = None  # the canonical source being cloned

@@ -1,12 +1,15 @@
 import { WORKTREE } from '@/lib/queries'
-import type { Diff, Version } from '@/client/types.gen'
+import type { Diff, DraftRef, Side, Version } from '@/client/types.gen'
+import { DRAFT_LABEL } from '@/lib/drafts'
 import { linesSummary, shortSha, versionLabel, versionSha, wordsSummary } from '@/lib/format'
 import { TokenDeltaText } from './TokenEstimate'
 import { VariableDiffChips, parseErrorText } from './VariableChips'
 import { Notice } from './ui'
 
-function sideText(version: Version | undefined, rev: string): string {
-  return version ? `${versionLabel(version)} ${versionSha(version)}` : rev === WORKTREE ? 'WT' : shortSha(rev)
+function sideText(version: Version | undefined, side: Side | DraftRef): string {
+  if ('draft' in side) return DRAFT_LABEL // a draft side (design §21.3): its label, no rev
+  if (version) return `${versionLabel(version)} ${versionSha(version)}`
+  return side.rev === WORKTREE ? 'WT' : shortSha(side.rev)
 }
 
 /** "v11 9f8e7d6 → v12 a1b2c3d | +1 line · 4 changed | +14 −4 words | vars … | ≈ 412 → 443 tokens". */
@@ -23,8 +26,8 @@ export function DiffSummaryLine({
   return (
     <div aria-label="Diff summary" className="flex flex-wrap items-center gap-2 text-ink-2">
       <span className="mono">
-        <span className="text-del-text">{sideText(left, diff.left.rev)}</span> →{' '}
-        <span className="text-ins-text">{sideText(right, diff.right.rev)}</span>
+        <span className="text-del-text">{sideText(left, diff.left)}</span> →{' '}
+        <span className="text-ins-text">{sideText(right, diff.right)}</span>
       </span>
       {sep}
       <span>{linesSummary(diff.summary)}</span>

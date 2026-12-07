@@ -120,12 +120,18 @@ export type Diff = {
      * Inline Skipped
      */
     inline_skipped: boolean;
-    left: Side;
+    /**
+     * Left
+     */
+    left: Side | DraftRef;
     /**
      * Newline Style Changed
      */
     newline_style_changed: boolean;
-    right: Side;
+    /**
+     * Right
+     */
+    right: Side | DraftRef;
     summary: DiffSummary;
     tokens: TokenDelta;
     variables: VariableDiff | null;
@@ -185,6 +191,107 @@ export type DiffSummary = {
      * Words Removed
      */
     words_removed: number;
+};
+
+/**
+ * DraftAnalysis
+ *
+ * The editor's live footer: the draft's token estimate and template variables.
+ */
+export type DraftAnalysis = {
+    tokens: TokenCount;
+    variables: Variables | null;
+};
+
+/**
+ * DraftAnalyzeRequest
+ */
+export type DraftAnalyzeRequest = {
+    /**
+     * At
+     */
+    at: string;
+    /**
+     * Path
+     */
+    path: string;
+    /**
+     * Text
+     */
+    text: string;
+};
+
+/**
+ * DraftDiffRequest
+ */
+export type DraftDiffRequest = {
+    /**
+     * At
+     */
+    at: string;
+    /**
+     * Context
+     */
+    context?: number;
+    /**
+     * Left
+     */
+    left: Side | DraftSide;
+    /**
+     * Right
+     */
+    right: Side | DraftSide;
+};
+
+/**
+ * DraftPatchRequest
+ */
+export type DraftPatchRequest = {
+    /**
+     * At
+     */
+    at: string;
+    base: Side | null;
+    /**
+     * Path
+     */
+    path: string;
+    /**
+     * Text
+     */
+    text: string;
+};
+
+/**
+ * DraftRef
+ *
+ * A draft side as a response names it (design §21.3): its label, never its text.
+ */
+export type DraftRef = {
+    /**
+     * Draft
+     */
+    draft: true;
+    /**
+     * Path
+     */
+    path: string;
+};
+
+/**
+ * DraftSide
+ *
+ * A draft in a request: its text and a path that is only a label (never opened).
+ */
+export type DraftSide = {
+    /**
+     * Path
+     */
+    path: string;
+    /**
+     * Text
+     */
+    text: string;
 };
 
 /**
@@ -474,6 +581,8 @@ export type RepoSummary = {
 
 /**
  * Side
+ *
+ * A known version: a prompt's id and one of its revs, checked against the allow-list.
  */
 export type Side = {
     /**
@@ -907,6 +1016,108 @@ export type GetDiffResponses = {
 };
 
 export type GetDiffResponse = GetDiffResponses[keyof GetDiffResponses];
+
+export type DraftAnalyzeData = {
+    body: DraftAnalyzeRequest;
+    path: {
+        /**
+         * Repo Id
+         */
+        repo_id: string;
+    };
+    query?: never;
+    url: '/api/repos/{repo_id}/draft/analyze';
+};
+
+export type DraftAnalyzeErrors = {
+    /**
+     * Bad input, unknown resource, unreadable
+     */
+    '4XX': ErrorBody;
+    /**
+     * git failed, timed out or unreachable
+     */
+    '5XX': ErrorBody;
+};
+
+export type DraftAnalyzeError = DraftAnalyzeErrors[keyof DraftAnalyzeErrors];
+
+export type DraftAnalyzeResponses = {
+    /**
+     * Successful Response
+     */
+    200: DraftAnalysis;
+};
+
+export type DraftAnalyzeResponse = DraftAnalyzeResponses[keyof DraftAnalyzeResponses];
+
+export type DraftDiffData = {
+    body: DraftDiffRequest;
+    path: {
+        /**
+         * Repo Id
+         */
+        repo_id: string;
+    };
+    query?: never;
+    url: '/api/repos/{repo_id}/draft/diff';
+};
+
+export type DraftDiffErrors = {
+    /**
+     * Bad input, unknown resource, unreadable
+     */
+    '4XX': ErrorBody;
+    /**
+     * git failed, timed out or unreachable
+     */
+    '5XX': ErrorBody;
+};
+
+export type DraftDiffError = DraftDiffErrors[keyof DraftDiffErrors];
+
+export type DraftDiffResponses = {
+    /**
+     * Successful Response
+     */
+    200: Diff;
+};
+
+export type DraftDiffResponse = DraftDiffResponses[keyof DraftDiffResponses];
+
+export type DraftPatchData = {
+    body: DraftPatchRequest;
+    path: {
+        /**
+         * Repo Id
+         */
+        repo_id: string;
+    };
+    query?: never;
+    url: '/api/repos/{repo_id}/draft/patch';
+};
+
+export type DraftPatchErrors = {
+    /**
+     * Bad input, unknown resource, unreadable
+     */
+    '4XX': ErrorBody;
+    /**
+     * git failed, timed out or unreachable
+     */
+    '5XX': ErrorBody;
+};
+
+export type DraftPatchError = DraftPatchErrors[keyof DraftPatchErrors];
+
+export type DraftPatchResponses = {
+    /**
+     * Successful Response
+     */
+    200: string;
+};
+
+export type DraftPatchResponse = DraftPatchResponses[keyof DraftPatchResponses];
 
 export type ListPromptsData = {
     body?: never;

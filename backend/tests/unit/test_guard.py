@@ -91,6 +91,61 @@ def test_understated_length_too_large(client: TestClient) -> None:
     assert r.status_code == 413 and code(r) == "too_large"
 
 
+@pytest.fixture
+def repo_client() -> TestClient:
+    app = Starlette(
+        routes=[
+            Route("/api/repos/{rid}/draft/{op}", echo, methods=["POST"]),
+            Route("/api/repos/{rid}/draft/{op}/extra", echo, methods=["POST"]),
+            Route("/api/repos/{rid}/assist", echo, methods=["POST"]),
+            Route("/api/repos/{rid}/refresh", echo, methods=["POST"]),
+        ]
+    )
+    # the guard has no route knowledge: the app names its large-body paths (its own predicate,
+    # lookalikes included, is tested in tests/integration/test_drafts_api.py)
+    large = {"/api/repos/x/draft/diff", "/api/repos/x/draft/patch", "/api/repos/x/assist"}
+    guard = Guard(app, origins={ORIGIN}, token=TOKEN, large_body=large.__contains__)
+    return TestClient(guard, base_url="http://127.0.0.1:8780")
+
+
+def test_draft_body_allows_512k(repo_client: TestClient) -> None:
+    r = repo_client.post("/api/repos/x/draft/diff", headers=WRITE, content=b"a" * (500 * 1024))
+    assert r.status_code == 200 and r.text == f"ok {500 * 1024}"
+
+
+def test_assist_body_allows_512k(repo_client: TestClient) -> None:
+    r = repo_client.post("/api/repos/x/assist", headers=WRITE, content=b"a" * (512 * 1024))
+    assert r.status_code == 200 and r.text == f"ok {512 * 1024}"
+
+
+def test_draft_body_caps_at_512k(repo_client: TestClient) -> None:
+    r = repo_client.post("/api/repos/x/draft/diff", headers=WRITE, content=b"a" * (513 * 1024))
+    assert r.status_code == 413 and code(r) == "too_large"
+    assert "524288" in r.json()["error"]["message"]
+
+
+def test_draft_streamed_body_caps_at_512k(repo_client: TestClient) -> None:
+    def chunks() -> Iterator[bytes]:
+        for _ in range(513):
+            yield b"a" * 1024
+
+    r = repo_client.post(
+        "/api/repos/x/draft/patch", headers={**WRITE, "content-length": "10"}, content=chunks()
+    )
+    assert r.status_code == 413 and code(r) == "too_large"
+
+
+def test_other_post_keeps_4k(repo_client: TestClient) -> None:
+    r = repo_client.post("/api/repos/x/refresh", headers=WRITE, content=b"a" * 5000)
+    assert r.status_code == 413 and code(r) == "too_large"
+    assert "4096" in r.json()["error"]["message"]
+
+
+def test_lookalike_path_keeps_4k(repo_client: TestClient) -> None:
+    r = repo_client.post("/api/repos/x/draft/diff/extra", headers=WRITE, content=b"a" * 5000)
+    assert r.status_code == 413 and code(r) == "too_large"
+
+
 def test_small_write_passes(client: TestClient) -> None:
     r = client.post("/x", headers=WRITE, content=b"a" * 100)
     assert r.status_code == 200 and r.text == "ok 100"

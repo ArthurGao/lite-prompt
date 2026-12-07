@@ -1,8 +1,11 @@
-"""Response models of the API; the OpenAPI spec, and so the frontend's client, comes from these."""
+"""Request and response models of the API, and the checks a request runs while it is read; the
+OpenAPI spec, and so the frontend's client, comes from these."""
 
-from typing import Literal
+from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field
+
+from lite_prompt.errors import BadDraft, DraftTooLarge
 
 
 class _Model(BaseModel):
@@ -170,8 +173,17 @@ class Content(_Model):
 
 
 class Side(_Model):
+    """A known version: a prompt's id and one of its revs, checked against the allow-list."""
+
     path: str
     rev: Rev
+
+
+class DraftRef(_Model):
+    """A draft side as a response names it (design §21.3): its label, never its text."""
+
+    path: str
+    draft: Literal[True]
 
 
 class DiffSummary(_Model):
@@ -227,8 +239,8 @@ class TokenDelta(_Model):
 
 class Diff(_Model):
     at: str
-    left: Side
-    right: Side
+    left: Side | DraftRef
+    right: Side | DraftRef
     summary: DiffSummary
     newline_style_changed: bool
     coarse: bool  # line alignment was approximated: a side over 5 000 lines or the work budget
@@ -237,3 +249,77 @@ class Diff(_Model):
     hunks: list[Hunk]
     variables: VariableDiff | None  # None when neither side is a template
     tokens: TokenDelta
+
+
+# --- P9 drafts (design §21.3): text the browser keeps, sent for the server to compute on.
+# A draft's own checks run here, while the request is read, so before any git call: the size
+# cap (DraftTooLarge) and the label (BadDraft). The app answers with their own status and code,
+# the cap first when both fail (design §21.6).
+
+MAX_DRAFT_CHARS = 100_000
+"""Longest draft text the draft routes take."""
+MAX_LABEL_CHARS = 255
+
+
+def normal_relative(path: str) -> bool:
+    """No empty, `.` or `..` segment: so no leading `/`, `//` or trailing `/`, never outside."""
+    return all(part not in ("", ".", "..") for part in path.split("/"))
+
+
+def check_label(path: str) -> str:
+    """`path` itself when it is a usable label: relative, at most 255 characters, no `..` or `.`
+    segment, no empty segment (so no leading `/`, `//` or trailing `/`), no
+    control character (NUL, newline, tab, DEL ...), no backslash,
+    no double quote (git would read the header path as quoted)."""
+    if not path or len(path) > MAX_LABEL_CHARS:
+        raise BadDraft("a draft path is 1 to 255 characters")
+    if any(ord(c) < 0x20 or ord(c) == 0x7F or c in '\\"' for c in path):
+        raise BadDraft("a draft path has no control character, backslash or double quote")
+    if not normal_relative(path):
+        raise BadDraft("a draft path is relative, with no empty, '.' or '..' segment")
+    return path
+
+
+def check_draft_text(text: str) -> str:
+    if len(text) > MAX_DRAFT_CHARS:
+        raise DraftTooLarge(f"a draft is at most {MAX_DRAFT_CHARS} characters")
+    return text
+
+
+DraftLabel = Annotated[str, AfterValidator(check_label)]
+"""A draft's path: only a label, never opened."""
+DraftText = Annotated[str, AfterValidator(check_draft_text)]
+
+
+class DraftSide(_Model):
+    """A draft in a request: its text and a path that is only a label (never opened)."""
+
+    path: DraftLabel
+    text: DraftText
+
+
+class DraftDiffRequest(_Model):
+    at: str
+    left: Side | DraftSide  # at most one side is a draft
+    right: Side | DraftSide
+    context: int = Field(default=3, ge=-1)
+
+
+class DraftAnalyzeRequest(_Model):
+    at: str
+    path: DraftLabel  # a prompt in code's id (path#symbol) reads its placeholders
+    text: DraftText
+
+
+class DraftAnalysis(_Model):
+    """The editor's live footer: the draft's token estimate and template variables."""
+
+    tokens: TokenCount
+    variables: Variables | None
+
+
+class DraftPatchRequest(_Model):
+    at: str
+    base: Side | None  # the version the draft edits; None: a new file
+    path: DraftLabel  # the label both sides of the patch name
+    text: DraftText

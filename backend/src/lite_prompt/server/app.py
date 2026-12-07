@@ -1,11 +1,13 @@
 """The viewer's HTTP API (design §12) and the built single-page app with this process's token."""
 
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, Any
+from urllib.parse import quote
 
-from fastapi import FastAPI, Query, Request
+from fastapi import Depends, FastAPI, Query, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import HTMLResponse, Response
+from fastapi.routing import APIRoute
 from fastapi.staticfiles import StaticFiles
 
 from lite_prompt import __version__, tokens
@@ -14,6 +16,10 @@ from lite_prompt.contracts import (
     AppInfo,
     Content,
     Diff,
+    DraftAnalysis,
+    DraftAnalyzeRequest,
+    DraftDiffRequest,
+    DraftPatchRequest,
     ErrorBody,
     Health,
     OpenRequest,
@@ -23,18 +29,61 @@ from lite_prompt.contracts import (
     Side,
     VersionList,
 )
-from lite_prompt.errors import LitePromptError, OpenDisabled, validation_problems
+from lite_prompt.errors import DraftTooLarge, LitePromptError, OpenDisabled, validation_problems
 from lite_prompt.history import History
 from lite_prompt.review import Reviewer
 from lite_prompt.server.guard import Guard, Served, error_body
 from lite_prompt.sources import Repos
 from lite_prompt.tokens import Counter
-from lite_prompt.visitors import Visitors
+from lite_prompt.visitors import RateLimiter, Visitors
 
 NO_FRONTEND = """<!doctype html><meta charset="utf-8"><title>lite-prompt</title>
 <p>The viewer's page is not built. From <code>backend/</code> run
 <code>uv run python scripts/build_frontend.py</code>; the API under <code>/api</code> works
 without it.</p>"""
+
+
+ERRORS = {
+    "4XX": "Bad input, unknown resource, unreadable",
+    "5XX": "git failed, timed out or unreachable",
+}
+DRAFT_LIMIT = "at most 60 draft requests a minute from one address; try again shortly"
+
+
+def error_responses(*, spelled_out: bool = False) -> dict[int | str, dict[str, Any]]:
+    """4XX / 5XX as ErrorBody (design §12). FastAPI documents an error `model` under the route's
+    own media type, which also puts ErrorBody in the schema's components; a route whose media
+    type is not JSON (the patch's text/x-diff) spells the JSON body out instead, `spelled_out`.
+    tests/unit/test_openapi.py::test_errors_are_declared_once_in_the_envelope checks every
+    operation's errors resolve to that ErrorBody."""
+    if not spelled_out:
+        return {status: {"model": ErrorBody, "description": d} for status, d in ERRORS.items()}
+    schema = {"$ref": "#/components/schemas/ErrorBody"}
+    return {
+        status: {"description": d, "content": {"application/json": {"schema": schema}}}
+        for status, d in ERRORS.items()
+    }
+
+
+class PatchResponse(Response):
+    """A draft's patch (design §21.3); FastAPI documents its media type as a string body."""
+
+    media_type = "text/x-diff"
+
+
+def _attachment(path: str) -> str:
+    """Content-Disposition for `<basename of path>.patch`. `check_label` already refused quotes,
+    backslashes and control characters; a name outside ASCII goes in RFC 6266's `filename*`,
+    as header values are Latin-1, after an ASCII `filename` for clients without it (§4.3)."""
+    name = path.rsplit("/", 1)[-1] + ".patch"
+    if name.isascii():
+        return f'attachment; filename="{name}"'
+    return f"attachment; filename=\"draft.patch\"; filename*=UTF-8''{quote(name, safe='')}"
+
+
+def _own_error(error: Any) -> bool:
+    """A validation error raised by one of lite-prompt's own errors (a request model's check)."""
+    return isinstance(error.get("ctx", {}).get("error"), LitePromptError)
 
 
 def _error(status: int, message: str, code: str) -> Response:
@@ -81,12 +130,8 @@ def create_app(
         generate_unique_id_function=lambda route: route.name,
         # one error shape for every failure (design §12); declaring 4XX also keeps FastAPI from
         # documenting its own 422 validation body, which this app never sends
-        responses={
-            "4XX": {"model": ErrorBody, "description": "Bad input, unknown resource, unreadable"},
-            "5XX": {"model": ErrorBody, "description": "git failed, timed out or unreachable"},
-        },
+        responses=error_responses(),
     )
-    app.add_middleware(Guard, origins=origins, token=token, served=served)
 
     @app.exception_handler(LitePromptError)
     async def _lite_prompt_error(_: Request, exc: LitePromptError) -> Response:
@@ -94,6 +139,12 @@ def create_app(
 
     @app.exception_handler(RequestValidationError)
     async def _bad_parameters(_: Request, exc: RequestValidationError) -> Response:
+        # a request model's own check (a draft's size or label) keeps its status and code, the
+        # size cap first (design §21.6)
+        own = [e["ctx"]["error"] for e in exc.errors() if _own_error(e)]
+        if own:
+            first = min(own, key=lambda error: not isinstance(error, DraftTooLarge))
+            return _error(first.status, first.public(), first.code)
         return _error(400, validation_problems(exc.errors(), "request", skip=1), "bad_request")
 
     @app.get("/api/health", response_model=Health)
@@ -179,6 +230,57 @@ def create_app(
                 Side(path=right_path, rev=right_rev),
                 context=context,
             )
+
+    # Draft routes (design §21.3): computed on text the browser sends, never stored; the request
+    # models check a draft's size and label. Served mode limits them per client address (60 a
+    # minute, all three together); local mode does not. They alone take a large body (the guard).
+    draft = "/api/repos/{repo_id}/draft"
+    limited: list[Any] = []  # the routes' dependencies
+    if served is not None:
+        draft_limiter = RateLimiter(60, 60.0, message=DRAFT_LIMIT)
+
+        def count_draft(request: Request) -> None:
+            draft_limiter.hit(client_address(request))
+
+        limited.append(Depends(count_draft))
+
+    @app.post(f"{draft}/diff", response_model=Diff, dependencies=limited)
+    def draftDiff(repo_id: str, body: DraftDiffRequest) -> Diff:
+        """A draft against a known version; the draft side is named, never echoed."""
+        with repos.reading(repo_id, body.at) as snapshot:
+            return history.diff(snapshot, body.left, body.right, context=body.context)
+
+    @app.post(f"{draft}/analyze", response_model=DraftAnalysis, dependencies=limited)
+    def draftAnalyze(repo_id: str, body: DraftAnalyzeRequest) -> DraftAnalysis:
+        """Tokens and template variables of a draft, for the editor's footer."""
+        repos.snapshot(repo_id, body.at)  # an unknown snapshot is 404; nothing else is read
+        return history.draft_analyze(body.path, body.text)
+
+    @app.post(
+        f"{draft}/patch",
+        response_class=PatchResponse,
+        responses=error_responses(spelled_out=True),
+        dependencies=limited,
+    )
+    def draftPatch(repo_id: str, body: DraftPatchRequest) -> PatchResponse:
+        """A patch `git apply` accepts (base → draft, or a new file), as a download."""
+        with repos.reading(repo_id, body.at) as snapshot:
+            patch = history.draft_patch(snapshot, body.base, body.path, body.text)
+        return PatchResponse(patch, headers={"Content-Disposition": _attachment(body.path)})
+
+    # exactly these routes' paths: a lookalike (`/draft/Diff`, `/draft/diff/x`) keeps 4 KB
+    large = [
+        route.path_regex
+        for route in app.routes
+        if isinstance(route, APIRoute) and route.path.startswith(f"{draft}/")
+    ]
+    app.add_middleware(
+        Guard,
+        origins=origins,
+        token=token,
+        served=served,
+        large_body=lambda path: any(pattern.fullmatch(path) for pattern in large),
+    )
 
     index = static_dir / "index.html" if static_dir else None
 

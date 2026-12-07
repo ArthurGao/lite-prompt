@@ -719,6 +719,27 @@ discovery rules find .NET prompt files (`Prompts/`, `*.prompty`, `skprompt.txt`,
   read-only sandbox; the main-line log claims were verified separately on git 2.55 (§8.1). Found while applying
   them: `ls-tree --long` reads blobs on a partial clone, so listing uses plain `ls-tree` (§7).
 
+#### P9a — 2026-12-07, drafts kept in the browser (§21)
+
+Built task by task from `docs/superpowers/plans/2026-12-07-p9-drafts-and-assistant.md`, each task implemented by a
+subagent and reviewed by a fresh one (spec + quality) before the next. Backend: `drafts.py` (path labels, `git apply`
+patches with CRLF and no-final-newline handling), `POST /draft/{diff,analyze,patch}` sharing the compare builder with
+`GET /diff`, label and size rules on the request models, 512 KB bodies on the draft routes only (the app hands the
+guard the predicate), a served-mode limit of 60 draft requests per address per minute. Frontend: `lib/drafts.ts`
+(localStorage, `useDrafts` live across tabs, CRLF kept by `withBaseNewlines`), the in-app `ConfirmDialog`, the editor
+route (autosave, flush on leave, base-gone fallback to the newest version, server-side token and variable footer),
+**Edit**, **New draft**, the Draft row and compare with `rev=DRAFT`. Review findings fixed red → green: patch headers
+injectable through control characters or `"` in a label; storage keys ambiguous for a file named `new:…` or a source /
+ref with `@` or `:` (now encoded, with a kind segment — §21.2); a background refetch unmounting a fresh draft's editor;
+a failed versions read swallowed (Download disabled with no reason); the editor computing a variable set difference
+(now the server's `VariableDiff`). Close-out: /simplify (4 angles, 46 findings: 24 applied — one line splitter, one
+base-wording function, reactive draft list, text digests in query keys with aborted superseded requests, an autosave
+hook, the rate limit as a route dependency; skipped with reasons: newline normalisation on the server, a side-union
+model for compare, dropping the server's Content-Disposition, publishing rules in `/api/info`); Codex on the slice:
+no findings. Checks: backend 796 passed, ruff, mypy, OpenAPI check; frontend typecheck, lint, 308 unit tests, build,
+9 e2e (incl. Edit → Compare → Download patch and the real-browser dialog). Open for the final review: text over the
+cap is dropped on leave (no leave guard), Edit shown on a deleted working-copy row.
+
 ## 16. Calls made by the designer (owner may override)
 
 - git CLI on a clone, for both entry kinds (§4); GitHub sources as partial clones in `~/.cache/lite-prompt/`.
@@ -1289,8 +1310,11 @@ Anti-goals:
 
 ### 21.2 Storage (browser)
 
-- One draft per prompt per repo, plus any number of new-prompt drafts. Key: `lite-prompt:draft:<source>@<ref>:<prompt
-  id>` (new: `…:new:<path>`), using what survives a server restart (source and ref), never the process's ids.
+- One draft per prompt per repo, plus any number of new-prompt drafts. Key:
+  `lite-prompt:draft:<enc(source)>@<enc(ref)>:edit:<enc(prompt id)>` (new: `…:new:<enc(path)>`, `enc` =
+  `encodeURIComponent`), using what survives a server restart (source and ref), never the process's ids. The kind
+  segment and the encoding keep a file named `new:x.md`, or a local path containing `@` or `:`, from colliding with
+  another draft or repo (found in the P9a review).
 - Value: `{text, base: {path, rev, number} | null, created, updated}`; saved on edit (debounced 500 ms).
 - A draft text is at most **100 000 characters**; the editor refuses more and says so.
 - Base gone (the base sha is no longer in the prompt's versions, e.g. after a force-push): the draft stays, with "base

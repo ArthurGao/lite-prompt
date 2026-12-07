@@ -2,7 +2,7 @@
 
 import type { Client, ClientMeta, Options as Options2, RequestResult, TDataShape } from './client';
 import { client } from './client.gen';
-import type { GetContentData, GetContentErrors, GetContentResponses, GetDiffData, GetDiffErrors, GetDiffResponses, GetInfoData, GetInfoErrors, GetInfoResponses, GetRepoData, GetRepoErrors, GetRepoResponses, HealthData, HealthErrors, HealthResponses, ListPromptsData, ListPromptsErrors, ListPromptsResponses, ListReposData, ListReposErrors, ListReposResponses, ListVersionsData, ListVersionsErrors, ListVersionsResponses, OpenRepoData, OpenRepoErrors, OpenRepoResponses, RefreshRepoData, RefreshRepoErrors, RefreshRepoResponses } from './types.gen';
+import type { DraftAnalyzeData, DraftAnalyzeErrors, DraftAnalyzeResponses, DraftDiffData, DraftDiffErrors, DraftDiffResponses, DraftPatchData, DraftPatchErrors, DraftPatchResponses, GetContentData, GetContentErrors, GetContentResponses, GetDiffData, GetDiffErrors, GetDiffResponses, GetInfoData, GetInfoErrors, GetInfoResponses, GetRepoData, GetRepoErrors, GetRepoResponses, HealthData, HealthErrors, HealthResponses, ListPromptsData, ListPromptsErrors, ListPromptsResponses, ListReposData, ListReposErrors, ListReposResponses, ListVersionsData, ListVersionsErrors, ListVersionsResponses, OpenRepoData, OpenRepoErrors, OpenRepoResponses, RefreshRepoData, RefreshRepoErrors, RefreshRepoResponses } from './types.gen';
 
 export type Options<TData extends TDataShape = TDataShape, ThrowOnError extends boolean = boolean, TResponse = unknown> = Options2<TData, ThrowOnError, TResponse> & {
     /**
@@ -63,6 +63,48 @@ export const getContent = <ThrowOnError extends boolean = false>(options: Option
  * Getdiff
  */
 export const getDiff = <ThrowOnError extends boolean = false>(options: Options<GetDiffData, ThrowOnError>): RequestResult<GetDiffResponses, GetDiffErrors, ThrowOnError> => (options.client ?? client).get<GetDiffResponses, GetDiffErrors, ThrowOnError>({ url: '/api/repos/{repo_id}/diff', ...options });
+
+/**
+ * Draftanalyze
+ *
+ * Tokens and template variables of a draft, for the editor's footer.
+ */
+export const draftAnalyze = <ThrowOnError extends boolean = false>(options: Options<DraftAnalyzeData, ThrowOnError>): RequestResult<DraftAnalyzeResponses, DraftAnalyzeErrors, ThrowOnError> => (options.client ?? client).post<DraftAnalyzeResponses, DraftAnalyzeErrors, ThrowOnError>({
+    url: '/api/repos/{repo_id}/draft/analyze',
+    ...options,
+    headers: {
+        'Content-Type': 'application/json',
+        ...options.headers
+    }
+});
+
+/**
+ * Draftdiff
+ *
+ * A draft against a known version; the draft side is named, never echoed.
+ */
+export const draftDiff = <ThrowOnError extends boolean = false>(options: Options<DraftDiffData, ThrowOnError>): RequestResult<DraftDiffResponses, DraftDiffErrors, ThrowOnError> => (options.client ?? client).post<DraftDiffResponses, DraftDiffErrors, ThrowOnError>({
+    url: '/api/repos/{repo_id}/draft/diff',
+    ...options,
+    headers: {
+        'Content-Type': 'application/json',
+        ...options.headers
+    }
+});
+
+/**
+ * Draftpatch
+ *
+ * A patch `git apply` accepts (base → draft, or a new file), as a download.
+ */
+export const draftPatch = <ThrowOnError extends boolean = false>(options: Options<DraftPatchData, ThrowOnError>): RequestResult<DraftPatchResponses, DraftPatchErrors, ThrowOnError> => (options.client ?? client).post<DraftPatchResponses, DraftPatchErrors, ThrowOnError>({
+    url: '/api/repos/{repo_id}/draft/patch',
+    ...options,
+    headers: {
+        'Content-Type': 'application/json',
+        ...options.headers
+    }
+});
 
 /**
  * Listprompts

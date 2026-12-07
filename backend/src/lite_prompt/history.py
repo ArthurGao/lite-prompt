@@ -41,6 +41,7 @@ from lite_prompt.code.identity import (
     Scanner,
     find,
     keyed,
+    parse_id,
     prompt_id,
     verdict,
 )
@@ -49,17 +50,24 @@ from lite_prompt.contracts import (
     CodeContext,
     Content,
     Diff,
+    DraftAnalysis,
+    DraftRef,
+    DraftSide,
     Mark,
     PromptList,
     PromptSummary,
     Side,
+    TokenCount,
     TokenDelta,
+    Variables,
     Version,
     VersionList,
+    normal_relative,
 )
 from lite_prompt.diff import diff_texts
 from lite_prompt.discovery import Discovered, discover
-from lite_prompt.errors import NotFound, NotText, TooLarge
+from lite_prompt.drafts import make_patch
+from lite_prompt.errors import BadDraft, NotAFile, NotFound, NotText, TooLarge
 from lite_prompt.git import Git, LogCommit, TagRef, WorktreeState
 from lite_prompt.review import Reviewer, ReviewItem, review_item, source_lines
 from lite_prompt.sources import Snapshot
@@ -481,10 +489,6 @@ def _code_prompts(
     return found
 
 
-def _safe_relative(path: str) -> bool:
-    return all(part not in ("", ".", "..") for part in path.split("/"))
-
-
 def _read_worktree(root: Path, path: str) -> bytes | None:
     """A prompt's bytes on disk: a regular file reached without following any symlink. Each
     component is opened relative to its parent with O_NOFOLLOW, so a directory swapped for a
@@ -523,6 +527,27 @@ def _text(raw: bytes, what: str) -> str:
     if not _is_text(raw):
         raise NotText(f"{what} is not text (a NUL byte in its first 8 KB)")
     return raw.decode("utf-8", "replace")
+
+
+@dataclass(frozen=True)
+class _Read:
+    """What a compare needs of a draft side: its text read here, as a version's Content."""
+
+    text: str
+    tokens: TokenCount
+    variables: Variables | None
+
+
+_Side = Content | _Read
+"""What a compare needs of one side: a version's Content, or a draft's text read here."""
+
+
+def _variables(path: str, text: str, *, code: bool) -> Variables | None:
+    """A prompt's template variables: placeholders for a prompt in code, else Jinja's when it is
+    a template (design §10, §18.4)."""
+    if code:
+        return template.analyze_code(text)
+    return template.analyze(text) if template.is_template(path, text) else None
 
 
 class History:
@@ -586,7 +611,7 @@ class History:
     @staticmethod
     def _worktree(snapshot: Snapshot, paths: list[str]) -> dict[str, WorktreeState]:
         """Working-copy changes, only when the snapshot is the checked-out HEAD (design §8.4)."""
-        safe = [p for p in paths if _safe_relative(p)]
+        safe = [p for p in paths if normal_relative(p)]
         if not snapshot.worktree or not safe:
             return {}
         if snapshot.git.resolve_commit("HEAD") != snapshot.sha:
@@ -810,7 +835,7 @@ class History:
             text=text,
             blob=blob,
             tokens=self._counter.count(text),
-            variables=template.analyze(text) if template.is_template(path, text) else None,
+            variables=_variables(path, text, code=False),
         )
 
     def _code_content(
@@ -840,28 +865,84 @@ class History:
             text=candidate.text,
             blob=None if rev == WORKTREE else name,
             tokens=self._counter.count(candidate.text),
-            variables=template.analyze_code(candidate.text),
+            variables=_variables(file, candidate.text, code=True),
             code_context=code_context(source, candidate.line_start, candidate.line_end),
         )
 
-    def diff(self, snapshot: Snapshot, left: Side, right: Side, *, context: int = 3) -> Diff:
-        """Two readable versions, each checked like `content` (allow-list first), compared
-        (design §9-§11). Either side may be a prompt file or a prompt in code."""
-        a = self.content(snapshot, left.path, left.rev)
-        b = self.content(snapshot, right.path, right.rev)
-        text = diff_texts(a.text, b.text, context=context)
-        return Diff(
-            at=snapshot.sha,
-            left=left,
-            right=right,
-            summary=text.summary,
-            newline_style_changed=text.newline_style_changed,
-            coarse=text.coarse,
-            inline_skipped=text.inline_skipped,
-            hunks=text.hunks,
-            variables=template.compare(a.variables, b.variables),
-            tokens=TokenDelta(left=a.tokens, right=b.tokens),
+    def diff(
+        self,
+        snapshot: Snapshot,
+        left: Side | DraftSide,
+        right: Side | DraftSide,
+        *,
+        context: int = 3,
+    ) -> Diff:
+        """Two sides compared (design §9-§11), each a readable version checked like `content`
+        (allow-list first) or, from the draft routes, a draft (design §21.3; at most one, §21.6).
+        Either may be a prompt file or a prompt in code."""
+        if isinstance(left, DraftSide) and isinstance(right, DraftSide):
+            raise BadDraft("at most one side of a draft diff is a draft")
+        return _compared(
+            snapshot.sha, self._side(snapshot, left), self._side(snapshot, right), context
         )
+
+    def _side(self, snapshot: Snapshot, side: Side | DraftSide) -> tuple[Side | DraftRef, _Side]:
+        """One side read, and how the answer names it: a draft by its label, never its text."""
+        if isinstance(side, DraftSide):
+            return DraftRef(path=side.path, draft=True), self._draft_read(side.path, side.text)
+        return side, self.content(snapshot, side.path, side.rev)
+
+    # --- drafts (design §21.3): text from the browser, computed on and never stored. The request
+    # models check a draft's size and label before any route runs; a known side goes through
+    # `content`, so the allow-list runs before anything is read.
+
+    def draft_analyze(self, path: str, text: str) -> DraftAnalysis:
+        """The editor's footer: tokens and variables of a draft."""
+        read = self._draft_read(path, text)
+        return DraftAnalysis(tokens=read.tokens, variables=read.variables)
+
+    def draft_patch(self, snapshot: Snapshot, base: Side | None, path: str, text: str) -> str:
+        """The patch `git apply` takes to turn `base` (a version, or the working copy for
+        `WORKTREE`) into the draft at `path`; a new file when `base` is None. A prompt in code
+        has none: its draft exports text only (design §21.1) — NotAFile; nor has a new prompt
+        labelled as one, as a new prompt is a file."""
+        if base is None:
+            if parse_id(path) is not None:
+                raise NotAFile(f"{path!r} names a prompt in code: a new prompt is a file")
+            return make_patch(path, None, text)
+        version = self.content(snapshot, base.path, base.rev)
+        if version.code_context is not None:
+            raise NotAFile(f"{base.path!r} is a prompt in code: its draft has no patch")
+        return make_patch(path, version.text, text)
+
+    def _draft_read(self, path: str, text: str) -> _Read:
+        """A draft read as its label names it: a prompt in code's id (`path#symbol`, as an edit
+        of one is labelled) reads placeholders, as that prompt's content does."""
+        variables = _variables(path, text, code=parse_id(path) is not None)
+        return _Read(text=text, tokens=self._counter.count(text), variables=variables)
+
+
+def _compared(
+    at: str,
+    left: tuple[Side | DraftRef, _Side],
+    right: tuple[Side | DraftRef, _Side],
+    context: int,
+) -> Diff:
+    """Two read sides compared (design §9-§11), each named as the request named it."""
+    (left_ref, a), (right_ref, b) = left, right
+    text = diff_texts(a.text, b.text, context=context)
+    return Diff(
+        at=at,
+        left=left_ref,
+        right=right_ref,
+        summary=text.summary,
+        newline_style_changed=text.newline_style_changed,
+        coarse=text.coarse,
+        inline_skipped=text.inline_skipped,
+        hunks=text.hunks,
+        variables=template.compare(a.variables, b.variables),
+        tokens=TokenDelta(left=a.tokens, right=b.tokens),
+    )
 
 
 def _worktree_name(raw: bytes) -> str:

@@ -99,7 +99,8 @@ class RepoTooLarge(LitePromptError):
 
 
 class RateLimited(LitePromptError):
-    """Too many opens from one client address in the last hour (design §19.2)."""
+    """Too many requests from one client address: opens an hour (design §19.2), draft
+    requests a minute (§21.3)."""
 
     status = 429
     code = "rate_limited"
@@ -117,6 +118,30 @@ class OpenDisabled(LitePromptError):
 
     status = 405
     code = "open_disabled"
+
+
+# A ValueError too, as DraftTooLarge: raised while a request model is validated, it reaches the
+# app's validation handler, which answers with its own status and code (design §21.3).
+class BadDraft(LitePromptError, ValueError):
+    """A draft whose path label is not a relative, normal path, or a draft request that names
+    two drafts (design §21.3)."""
+
+    status = 400
+    code = "bad_request"
+
+
+class DraftTooLarge(LitePromptError, ValueError):
+    """A draft text over the character limit (design §21)."""
+
+    status = 400
+    code = "draft_too_large"
+
+
+class NotAFile(LitePromptError):
+    """A draft path that names something other than a file in the snapshot (design §21)."""
+
+    status = 400
+    code = "not_a_file"
 
 
 def validation_problems(errors: Iterable[Mapping[str, Any]], root: str, *, skip: int = 0) -> str:

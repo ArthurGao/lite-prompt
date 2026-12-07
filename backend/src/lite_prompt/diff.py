@@ -80,7 +80,7 @@ def _newline_style(text: str) -> tuple[bool, bool] | None:
     return crlf > 0, lf > crlf
 
 
-def _split(text: str) -> list[str]:
+def split_lines(text: str) -> list[str]:
     """Lines with their `\\n` terminator (the last one may lack it). Only `\\n` ends a line, as
     in git: str.splitlines would also split on \\v, \\f, \\x85, \\u2028 and others."""
     parts = text.split("\n")
@@ -339,8 +339,8 @@ def diff_texts(left: str, right: str, *, context: int = 3) -> TextDiff:
     newline_style_changed = (
         left_style is not None and right_style is not None and left_style != right_style
     )
-    a = _split(left.replace("\r\n", "\n"))
-    b = _split(right.replace("\r\n", "\n"))
+    a = split_lines(left.replace("\r\n", "\n"))
+    b = split_lines(right.replace("\r\n", "\n"))
     budget = _Budget(WORK_BUDGET)
     exact = max(len(a), len(b)) <= EXACT_LINE_LIMIT
     opcodes, alignment = _align(a, b, exact=exact, budget=budget)

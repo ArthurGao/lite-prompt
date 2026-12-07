@@ -1,5 +1,5 @@
 import { useQuery } from '@tanstack/react-query'
-import { createFileRoute, useNavigate } from '@tanstack/react-router'
+import { Link, createFileRoute, useNavigate } from '@tanstack/react-router'
 import type { PromptSummary, Version } from '@/client/types.gen'
 import { CodeAround, ConfidenceChip, DetectedLabel, LanguageBadge, ReasonChips } from '@/components/CodePrompt'
 import { ContentError, PromptText } from '@/components/PromptText'
@@ -9,6 +9,7 @@ import { VariableChips } from '@/components/VariableChips'
 import { type Side, VersionsPane } from '@/components/VersionsPane'
 import { FirstVisitHint } from '@/components/FirstVisitHint'
 import { LoadError, Loading, MarkChip, WorktreeBadge } from '@/components/ui'
+import { pickSide } from '@/lib/drafts'
 import { versionLabel, versionSha } from '@/lib/format'
 import { useFirstVisitHint } from '@/lib/hint'
 import { useNextPreviousKeys } from '@/lib/keys'
@@ -90,12 +91,7 @@ function RepoPage() {
   // the URL's picks win over this render's defaults: two quick clicks must both land
   const pick = (side: Side, rev: string) =>
     void navigate({
-      search: (prev) => ({
-        ...prev,
-        left: prev.left ?? left,
-        right: prev.right ?? right,
-        [side]: rev,
-      }),
+      search: (prev) => pickSide({ ...prev, left: prev.left ?? left, right: prev.right ?? right }, side, rev),
       replace: true,
     })
 
@@ -223,6 +219,17 @@ function VersionContent({
         <h1 className="mono m-0 text-[15px] font-semibold break-all">{title}</h1>
         {version?.kind === 'worktree' && <WorktreeBadge />}
         {version?.kind === 'deleted' && <WorktreeBadge>deleted in working copy</WorktreeBadge>}
+        {version !== undefined && content.isSuccess && (
+          <Link
+            to="/repos/$repoId/draft"
+            params={{ repoId }}
+            search={{ at, path: id, base_rev: version.rev }}
+            title="Edit as a draft kept only in this browser"
+            className="ml-auto rounded border border-rule-strong bg-raised px-2 py-0.5 font-medium text-ink hover:bg-hover"
+          >
+            Edit
+          </Link>
+        )}
       </div>
       {code && (
         <CodePlace

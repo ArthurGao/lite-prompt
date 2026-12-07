@@ -73,6 +73,18 @@ def prompt_id(path: str, key: Key) -> str:
     return f"{path}#{symbol}" + (f"@{n}" if n is not None else "")
 
 
+def parse_id(pid: str) -> tuple[str, Key] | None:
+    """`prompt_id` read back: `(path, key)`, or None when `pid` is not a prompt in code's id
+    (a prompt file's id is its path, with no `#`)."""
+    path, sep, rest = pid.partition("#")
+    if not sep or not path or not rest:
+        return None
+    symbol, at, n = rest.rpartition("@")
+    if at and n.isascii() and n.isdigit():  # `@n` numbers from 1
+        return (path, (symbol, int(n))) if symbol and n[0] != "0" else None
+    return path, (rest, None)
+
+
 def verdict(
     pid: str, scored: Scored, confirm: AbstractSet[str], ignore: AbstractSet[str]
 ) -> DetectedBy | None:

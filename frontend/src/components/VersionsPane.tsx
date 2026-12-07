@@ -1,8 +1,12 @@
 import { Link } from '@tanstack/react-router'
-import type { Version, VersionList } from '@/client/types.gen'
+import type { VersionList } from '@/client/types.gen'
+import { describeBase } from '@/lib/draftBase'
+import { DRAFT, DRAFT_ELSEWHERE, DRAFT_LABEL, type Draft, draftKey, useDraft } from '@/lib/drafts'
 import { relativeAge, shortSha, versionLabel, versionSha } from '@/lib/format'
+import { versionByRev } from '@/lib/prompts'
+import { useSnapshot } from '@/lib/snapshot'
 import { suggestedPicks, useSpot } from '@/lib/spotlight'
-import { MarkChip, PaneTitle } from './ui'
+import { BUTTON, MarkChip, PaneTitle } from './ui'
 
 export type Side = 'left' | 'right'
 
@@ -21,16 +25,19 @@ const PICK_STYLE: Record<Side, { on: string; off: string; letter: string }> = {
 
 function PickButton({
   side,
-  version,
+  rev,
+  label,
   picked,
-  suggested,
+  suggested = false,
   onPick,
 }: {
   side: Side
-  version: Version
+  rev: string
+  /** "v2", "WT" or "Draft" */
+  label: string
   picked: boolean
   /** The button the guide and the first-visit hint point at (`hl=lr`). */
-  suggested: boolean
+  suggested?: boolean
   onPick: (side: Side, rev: string) => void
 }) {
   const style = PICK_STYLE[side]
@@ -39,8 +46,8 @@ function PickButton({
     <button
       type="button"
       aria-pressed={picked}
-      aria-label={`${side === 'left' ? 'Left' : 'Right'} side: ${versionLabel(version)}`}
-      onClick={() => onPick(side, version.rev)}
+      aria-label={`${side === 'left' ? 'Left' : 'Right'} side: ${label}`}
+      onClick={() => onPick(side, rev)}
       className={`rounded-[3px] border px-1 text-[11px] leading-4 font-semibold ${picked ? style.on : style.off} ${spot}`}
     >
       {style.letter}
@@ -49,8 +56,59 @@ function PickButton({
 }
 
 /**
- * The versions of one prompt, newest first, with the working copy on top in amber. A row selects
- * the version shown; `L` / `R` pick the two sides of a compare.
+ * The prompt's draft in this browser as a pseudo-version (design §21.1): its row opens the editor,
+ * `L` / `R` make it a compare side.
+ */
+function DraftRow({
+  repoId,
+  promptId,
+  draft,
+  baseText,
+  left,
+  right,
+  onPick,
+}: {
+  repoId: string
+  promptId: string
+  draft: Draft
+  /** What the draft is based on (`describeBase`); empty for a draft with no base. */
+  baseText: string
+  left: string | undefined
+  right: string | undefined
+  onPick: (side: Side, rev: string) => void
+}) {
+  const picked = left === DRAFT || right === DRAFT
+  return (
+    <li className={`border-b border-canvas ${picked ? 'bg-hover' : ''}`}>
+      <div className="flex items-baseline gap-1.5 px-3.5 pt-1">
+        <Link
+          to="/repos/$repoId/draft"
+          params={{ repoId }}
+          search={(prev) => ({ at: prev.at, path: promptId })}
+          title="Draft — only in this browser, not in git"
+          className="flex min-w-0 flex-1 items-baseline gap-1.5"
+        >
+          <span className="min-w-8 flex-none rounded-[3px] bg-select px-1 text-[11px] font-medium text-ink">
+            {DRAFT_LABEL}
+          </span>
+        </Link>
+        <PickButton side="left" rev={DRAFT} label={DRAFT_LABEL} picked={left === DRAFT} onPick={onPick} />
+        <PickButton side="right" rev={DRAFT} label={DRAFT_LABEL} picked={right === DRAFT} onPick={onPick} />
+        <span className="w-6 flex-none text-right text-[11px] text-muted" title={draft.updated}>
+          {relativeAge(draft.updated)}
+        </span>
+      </div>
+      <p data-testid="draft-base" className="truncate px-3.5 pb-1 pl-[3.25rem] text-ink-2">
+        {baseText}
+      </p>
+    </li>
+  )
+}
+
+/**
+ * The versions of one prompt, newest first, with the working copy on top in amber and this
+ * browser's draft above it. A row selects the version shown; `L` / `R` pick the two sides of a
+ * compare, at most one of them the draft.
  */
 export function VersionsPane({
   repoId,
@@ -67,9 +125,17 @@ export function VersionsPane({
   right: string | undefined
   onPick: (side: Side, rev: string) => void
 }) {
-  const byRev = new Map(list.versions.map((v) => [v.rev, v]))
-  const leftVersion = left ? byRev.get(left) : undefined
-  const rightVersion = right ? byRev.get(right) : undefined
+  const { repo } = useSnapshot()
+  const [draft] = useDraft(draftKey(repo, list.id))
+  // a side's label, or undefined while it names nothing here (a draft this browser does not have)
+  const sideLabel = (rev: string | undefined): string | undefined => {
+    if (rev === DRAFT) return draft ? DRAFT_LABEL : undefined
+    const version = versionByRev(list.versions, rev)
+    return version && versionLabel(version)
+  }
+  const draftElsewhere = !draft && (left === DRAFT || right === DRAFT)
+  const leftLabel = sideLabel(left)
+  const rightLabel = sideLabel(right)
   const oldest = list.versions.findLast((v) => v.kind === 'commit')
   const suggested = suggestedPicks(list.versions)
   const compareSpot = useSpot('compare')
@@ -80,30 +146,43 @@ export function VersionsPane({
         <span>L / R</span>
       </PaneTitle>
       <div className="flex items-center gap-2 px-3.5 pb-2">
-        {leftVersion && rightVersion ? (
+        {left && right && leftLabel && rightLabel ? (
           <Link
             to="/repos/$repoId/compare"
             params={{ repoId }}
             search={(prev) => ({
               at: prev.at,
               left_path: list.id,
-              left_rev: leftVersion.rev,
+              left_rev: left,
               right_path: list.id,
-              right_rev: rightVersion.rev,
+              right_rev: right,
               view: 'split' as const,
               full: 0 as const,
             })}
-            className={`rounded border border-rule-strong bg-raised px-2 py-0.5 font-medium text-ink hover:bg-hover ${compareSpot}`}
+            className={`${BUTTON} font-medium ${compareSpot}`}
           >
             Compare{' '}
-            <span className="mono text-del-text">{versionLabel(leftVersion)}</span> →{' '}
-            <span className="mono text-ins-text">{versionLabel(rightVersion)}</span>
+            <span className="mono text-del-text">{leftLabel}</span> →{' '}
+            <span className="mono text-ins-text">{rightLabel}</span>
           </Link>
+        ) : draftElsewhere ? (
+          <span className="text-ink-2">{DRAFT_ELSEWHERE}</span>
         ) : (
           <span className="text-muted">Pick L and R to compare.</span>
         )}
       </div>
       <ol aria-label="Versions">
+        {draft && (
+          <DraftRow
+            repoId={repoId}
+            promptId={list.id}
+            draft={draft}
+            baseText={draft.base ? describeBase(draft.base, list.versions) : ''}
+            left={left}
+            right={right}
+            onPick={onPick}
+          />
+        )}
         {list.versions.map((version) => {
           const selected = version.rev === selectedRev
           const pickable = version.kind !== 'deleted'
@@ -145,14 +224,16 @@ export function VersionsPane({
                   <>
                     <PickButton
                       side="left"
-                      version={version}
+                      rev={version.rev}
+                      label={versionLabel(version)}
                       picked={isLeft}
                       suggested={version.rev === suggested.left}
                       onPick={onPick}
                     />
                     <PickButton
                       side="right"
-                      version={version}
+                      rev={version.rev}
+                      label={versionLabel(version)}
                       picked={isRight}
                       suggested={version.rev === suggested.right}
                       onPick={onPick}

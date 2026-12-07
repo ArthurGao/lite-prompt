@@ -784,7 +784,7 @@ def test_the_rate_limiter_remembers_a_bounded_number_of_addresses(
     from lite_prompt.visitors import RateLimiter
 
     monkeypatch.setattr(visitors_module, "MAX_CLIENTS", 50)
-    limiter = RateLimiter(limit=10, clock=lambda: 1000.0)
+    limiter = RateLimiter(limit=10, message="too many", clock=lambda: 1000.0)
     for n in range(500):
         limiter.hit(f"198.51.100.{n}")
     assert len(limiter._hits) <= 50

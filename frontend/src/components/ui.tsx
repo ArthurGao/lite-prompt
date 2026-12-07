@@ -8,6 +8,14 @@ const NOTICE_TONES = {
   error: 'border-del-mark/40 bg-del-line text-del-text',
 } as const
 
+/** The app's button look, for buttons and for links that act as one. */
+export const BUTTON =
+  'rounded border border-rule-strong bg-raised px-2 py-0.5 text-ink hover:bg-hover disabled:opacity-60'
+
+/** A button that removes something (Discard and its confirmation), in the deletion orange. */
+export const DESTRUCTIVE_BUTTON =
+  'rounded border border-del-mark/60 bg-del-line px-2 py-0.5 font-medium text-del-text hover:bg-del-word disabled:opacity-60'
+
 /** A one-line banner; `warn` is the amber of the working copy, `error` the deletion orange. */
 export function Notice({
   tone,

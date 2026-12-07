@@ -1,6 +1,7 @@
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { vi } from 'vitest'
+import { type Draft, draftKey, newDraftKey } from '@/lib/drafts'
 import {
   PATH,
   REPO_ID,
@@ -10,6 +11,7 @@ import {
   V2,
   V3,
   content,
+  diff,
   prompts,
   repo,
   versions,
@@ -19,6 +21,9 @@ import { type ApiHandler, mockApi, renderApp } from '@/test/render'
 afterEach(() => {
   vi.unstubAllGlobals()
 })
+
+/** A base sha no longer on the main line (e.g. after a force-push). */
+const GONE = '5555555deadbeefdeadbeefdeadbeefdeadbeef0'
 
 /** The fixture API: the repo's current snapshot is SHA_NOW; history answers for any `at`. */
 function api(overrides: { content?: ApiHandler } = {}): ApiHandler {
@@ -232,5 +237,114 @@ describe('repo page panes', () => {
     expect((await within(nav).findByRole('alert')).textContent).toBe(
       'Cannot load prompts: fatal: bad object',
     )
+  })
+})
+
+describe('Draft row', () => {
+  const at = '2026-12-07T10:00:00Z'
+  const DRAFT_TEXT = 'You answer in one line.\n{{ question }}\n'
+  const keep = (base: Draft['base']) =>
+    localStorage.setItem(draftKey(repo, PATH), JSON.stringify({ text: DRAFT_TEXT, base, created: at, updated: at }))
+
+  beforeEach(() => {
+    for (const key of Object.keys(localStorage)) {
+      if (key.startsWith('lite-prompt:draft:')) localStorage.removeItem(key)
+    }
+  })
+
+  function rows(): HTMLElement[] {
+    return within(screen.getByRole('list', { name: 'Versions' })).getAllByRole('listitem')
+  }
+
+  it('is absent while the prompt has no draft in this browser', async () => {
+    // a new-prompt draft is never a row (design §21.6)
+    localStorage.setItem(
+      newDraftKey(repo, PATH),
+      JSON.stringify({ text: 'x', base: null, created: at, updated: at }),
+    )
+    mockApi(api())
+    renderApp(`/repos/${REPO_ID}?at=${SHA_NOW}`)
+    await screen.findByRole('heading', { name: PATH })
+    expect(rows().map((row) => row.textContent?.slice(0, 2))).toEqual(['WT', 'v3', 'v2', 'v1'])
+    expect(screen.queryByRole('button', { name: 'Left side: Draft' })).toBeNull()
+  })
+
+  it.each([
+    [{ path: PATH, rev: V2, number: 2 }, 'based on v2 · 2222222'],
+    [{ path: PATH, rev: 'WORKTREE', number: null }, 'based on working copy'],
+    [{ path: PATH, rev: GONE, number: 5 }, 'base v5 is no longer on the main line'],
+  ])('sits above the working copy and says what it is based on (%j)', async (base, says) => {
+    keep(base)
+    mockApi(api())
+    renderApp(`/repos/${REPO_ID}?at=${SHA_NOW}`)
+    await screen.findByRole('heading', { name: PATH })
+    const [draft, ...versionRows] = rows()
+    expect(versionRows.map((row) => row.textContent?.slice(0, 2))).toEqual(['WT', 'v3', 'v2', 'v1'])
+    const open = within(draft!).getByRole('link', { name: 'Draft' })
+    expect(open).toHaveAttribute('title', 'Draft — only in this browser, not in git')
+    const href = new URL(open.getAttribute('href') ?? '', 'http://x')
+    expect(href.pathname).toBe(`/repos/${REPO_ID}/draft`)
+    expect(Object.fromEntries(href.searchParams)).toEqual({ at: SHA_NOW, path: PATH })
+    expect(within(draft!).getByTestId('draft-base').textContent).toBe(says)
+  })
+
+  it('picks L = v1, R = Draft and compares them with the draft text', async () => {
+    keep({ path: PATH, rev: V3, number: 3 })
+    const fixtures = api()
+    const posts: { path: string; body: unknown }[] = []
+    mockApi(async (url, request) => {
+      if (request.method === 'POST') {
+        posts.push({ path: url.pathname, body: await request.clone().json() })
+        if (url.pathname === `/api/repos/${REPO_ID}/draft/diff`) {
+          return { body: { ...diff, left: { path: PATH, rev: V1 }, right: { path: PATH, draft: true } } }
+        }
+        return undefined
+      }
+      return fixtures(url)
+    })
+    const { router } = renderApp(`/repos/${REPO_ID}?at=${SHA_NOW}`)
+    await screen.findByRole('heading', { name: PATH })
+    fireEvent.click(screen.getByRole('button', { name: 'Left side: v1' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Right side: Draft' }))
+    await waitFor(() => expect(search(router)).toMatchObject({ left: V1, right: 'DRAFT' }))
+    expect(screen.getByRole('button', { name: 'Right side: Draft' })).toHaveAttribute('aria-pressed', 'true')
+
+    const compare = screen.getByRole('link', { name: /^Compare/ })
+    expect(compare.textContent).toBe('Compare v1 → Draft')
+    fireEvent.click(compare)
+    await waitFor(() => expect(router.state.location.pathname).toBe(`/repos/${REPO_ID}/compare`))
+    expect((await screen.findByLabelText('Diff summary')).textContent).toMatch(/^v1 1111111 → Draft/)
+    expect(posts).toEqual([
+      {
+        path: `/api/repos/${REPO_ID}/draft/diff`,
+        body: { at: SHA_NOW, left: { path: PATH, rev: V1 }, right: { path: PATH, text: DRAFT_TEXT } },
+      },
+    ])
+  })
+
+  it('keeps one draft side: picking Draft on the other side moves it there', async () => {
+    keep({ path: PATH, rev: V3, number: 3 })
+    mockApi(api())
+    const { router } = renderApp(`/repos/${REPO_ID}?at=${SHA_NOW}&left=${V1}&right=${V3}`)
+    await screen.findByRole('heading', { name: PATH })
+    fireEvent.click(screen.getByRole('button', { name: 'Left side: Draft' }))
+    await waitFor(() => expect(search(router)).toMatchObject({ left: 'DRAFT', right: V3 }))
+    fireEvent.click(screen.getByRole('button', { name: 'Right side: Draft' }))
+    // the draft leaves the left side, which takes the right side's earlier pick
+    await waitFor(() => expect(search(router)).toMatchObject({ left: V3, right: 'DRAFT' }))
+    expect(screen.getByRole('button', { name: 'Left side: Draft' })).toHaveAttribute('aria-pressed', 'false')
+    expect(screen.getByRole('button', { name: 'Right side: Draft' })).toHaveAttribute('aria-pressed', 'true')
+    expect(screen.getByRole('link', { name: /^Compare/ }).textContent).toBe('Compare v3 → Draft')
+  })
+
+  it('says the draft lives in another browser when a DRAFT side is picked and this browser has none', async () => {
+    mockApi(api())
+    renderApp(`/repos/${REPO_ID}?at=${SHA_NOW}&path=${encodeURIComponent(PATH)}&left=DRAFT&right=${V3}`)
+    await screen.findByRole('heading', { name: PATH })
+    const pane = screen.getByRole('region', { name: 'Versions' })
+    expect(within(pane).getByText(/this draft lives in another browser/).textContent).toBe(
+      'Not here: this draft lives in another browser. Drafts are kept only in the browser they were written in.',
+    )
+    expect(within(pane).queryByRole('link', { name: /^Compare/ })).toBeNull()
   })
 })

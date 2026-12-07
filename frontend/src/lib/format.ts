@@ -42,6 +42,11 @@ export function encodingLabel(tokens: Pick<TokenCount, 'encoding'>): string {
   return (tokens.encoding ?? 'o200k_base').replace(/_base$/, '')
 }
 
+/** A count in groups of three split by spaces, as the draft cap is written: 100001 → "100 001". */
+export function spacedCount(n: number): string {
+  return String(n).replace(/\B(?=(\d{3})+$)/g, ' ')
+}
+
 /** A token estimate as shown, never rounded: "412", "1,204", or "—" when there is no count. */
 export function tokenNumber(tokens: TokenCount | null): string {
   if (!tokens || tokens.estimate === null) return '—'

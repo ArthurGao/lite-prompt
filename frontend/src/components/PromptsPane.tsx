@@ -1,6 +1,7 @@
-import { Link } from '@tanstack/react-router'
+import { Link, useNavigate } from '@tanstack/react-router'
 import { type ReactNode, useMemo, useState } from 'react'
 import type { PromptList, PromptSummary } from '@/client/types.gen'
+import { type DraftEntry, newDraftPathError, useDrafts } from '@/lib/drafts'
 import { relativeAge } from '@/lib/format'
 import {
   confidenceLabel,
@@ -12,12 +13,25 @@ import {
   shortSymbol,
   splitPath,
 } from '@/lib/prompts'
+import { useSnapshot } from '@/lib/snapshot'
 import { useSpot } from '@/lib/spotlight'
 import { ConfidenceChip, DetectedLabel, LanguageBadge } from './CodePrompt'
-import { Notice, PaneTitle } from './ui'
+import { BUTTON, Notice, PaneTitle } from './ui'
 
 const ROW = 'block py-1 hover:bg-hover'
 const SELECTED = 'bg-select font-medium shadow-[inset_2px_0_0_var(--focus)]'
+
+/** On a prompt that has a draft in this browser (design §21.4). */
+function DraftChip() {
+  return (
+    <span
+      title="has a draft in this browser"
+      className="rounded-[3px] bg-select px-1 text-[10px] font-semibold text-ink-2"
+    >
+      draft
+    </span>
+  )
+}
 
 /** A link that selects one prompt by its id; the other prompt's version picks are dropped. */
 function PromptLink({
@@ -55,12 +69,23 @@ function PromptLink({
   )
 }
 
-function FileRow({ repoId, prompt, selected }: { repoId: string; prompt: PromptSummary; selected: boolean }) {
+function FileRow({
+  repoId,
+  prompt,
+  selected,
+  drafted,
+}: {
+  repoId: string
+  prompt: PromptSummary
+  selected: boolean
+  drafted: boolean
+}) {
   const { dir, base } = splitPath(prompt.path)
   return (
     <PromptLink repoId={repoId} prompt={prompt} selected={selected} className="px-3.5" title={prompt.path}>
       <span className="flex items-center gap-2">
         <span className="min-w-0 flex-1 truncate">{base}</span>
+        {drafted && <DraftChip />}
         {prompt.modified && (
           <span
             title="modified in working copy"
@@ -92,10 +117,12 @@ function CodeRow({
   prompt,
   selected,
   spotted,
+  drafted,
 }: {
   repoId: string
   prompt: PromptSummary
   selected: boolean
+  drafted: boolean
   /** This row is the one `hl=code` points at. */
   spotted: boolean
 }) {
@@ -121,11 +148,103 @@ function CodeRow({
     >
       <span className="flex items-center gap-1.5">
         <span className="mono min-w-0 flex-1 truncate">{shortSymbol(prompt)}</span>
+        {drafted && <DraftChip />}
         {prompt.line != null && <span className="mono text-[11px] text-muted">L{prompt.line}</span>}
         <ConfidenceChip confidence={prompt.confidence} />
         <DetectedLabel detectedBy={prompt.detected_by} />
       </span>
     </PromptLink>
+  )
+}
+
+/**
+ * "New draft": a path for a new prompt, checked here as the server would (and against the prompts
+ * listed: an existing one is edited, not drafted anew), then its editor.
+ */
+function NewDraftForm({
+  repoId,
+  prompts,
+  onClose,
+}: {
+  repoId: string
+  prompts: PromptSummary[]
+  onClose: () => void
+}) {
+  const navigate = useNavigate()
+  const [path, setPath] = useState('')
+  const [error, setError] = useState<string | null>(null)
+  return (
+    <form
+      className="mx-3.5 mb-2 flex flex-col gap-1.5"
+      onSubmit={(e) => {
+        e.preventDefault()
+        const problem =
+          newDraftPathError(path) ??
+          (prompts.some((p) => p.path === path) ? 'A prompt already lives at this path.' : null)
+        setError(problem)
+        if (problem === null) {
+          void navigate({
+            to: '/repos/$repoId/draft',
+            params: { repoId },
+            search: (prev: { at?: string }) => ({ at: prev.at, new: path }),
+          })
+        }
+      }}
+    >
+      <label className="flex flex-col gap-1 text-muted">
+        <span className="sr-only">New prompt path</span>
+        <input
+          type="text"
+          value={path}
+          onChange={(e) => setPath(e.target.value)}
+          placeholder="prompts/new.txt"
+          aria-invalid={error !== null}
+          autoFocus
+          className="mono w-full rounded border border-rule-strong bg-raised px-2 py-1 text-ink"
+        />
+      </label>
+      {error && (
+        <p role="alert" className="m-0 text-[11px] text-del-text">
+          {error}
+        </p>
+      )}
+      <span className="flex gap-1.5">
+        <button type="submit" className={`${BUTTON} font-medium`}>
+          Create
+        </button>
+        <button type="button" onClick={onClose} className="rounded px-2 py-0.5 text-ink-2 hover:bg-hover">
+          Cancel
+        </button>
+      </span>
+    </form>
+  )
+}
+
+/** New-prompt drafts of this repo, each opening its editor. */
+function DraftsGroup({ repoId, drafts }: { repoId: string; drafts: DraftEntry[] }) {
+  return (
+    <div className="mt-2">
+      <PaneTitle>Drafts</PaneTitle>
+      <ul aria-label="Drafts">
+        {drafts.map(({ key, path }) => {
+          const { dir, base } = splitPath(path)
+          return (
+            <li key={key}>
+              <Link
+                to="/repos/$repoId/draft"
+                params={{ repoId }}
+                search={(prev: { at?: string }) => ({ at: prev.at, new: path })}
+                title={`${path} — draft, only in this browser`}
+                className={`${ROW} px-3.5`}
+              >
+                <span className="block truncate">{base}</span>
+                {dir && <span className="block truncate text-[11px] text-muted">{dir}</span>}
+              </Link>
+            </li>
+          )
+        })}
+      </ul>
+    </div>
   )
 }
 
@@ -148,6 +267,14 @@ export function PromptsPane({
   onToggleUncertain: () => void
 }) {
   const [filter, setFilter] = useState('')
+  const [creating, setCreating] = useState(false)
+  const { repo } = useSnapshot()
+  const drafts = useDrafts(repo)
+  const drafted = useMemo(
+    () => new Set(drafts.flatMap((d) => (d.promptId === null ? [] : [d.promptId]))),
+    [drafts],
+  )
+  const newDrafts = drafts.filter((d) => d.promptId === null)
   const needle = filter.trim().toLowerCase()
   const listed = showUncertain ? list.prompts : list.prompts.filter((p) => !isUncertain(p))
   const uncertain = list.prompts.filter(isUncertain).length
@@ -173,7 +300,16 @@ export function PromptsPane({
           Prompts · {listed.length}
           {inCode > 0 && ` (${inCode} in code)`}
         </span>
+        <button
+          type="button"
+          aria-expanded={creating}
+          onClick={() => setCreating((open) => !open)}
+          className="rounded border border-rule-strong bg-raised px-1.5 py-px text-[11px] font-medium tracking-normal text-ink normal-case hover:bg-hover"
+        >
+          New draft
+        </button>
       </PaneTitle>
+      {creating && <NewDraftForm repoId={repoId} prompts={list.prompts} onClose={() => setCreating(false)} />}
       <label className="mx-3.5 mb-2 flex items-center gap-1.5 text-muted">
         <span className="sr-only">Filter prompts</span>
         <input
@@ -216,7 +352,12 @@ export function PromptsPane({
               const { prompt } = group
               return (
                 <li key={prompt.id}>
-                  <FileRow repoId={repoId} prompt={prompt} selected={prompt.id === selectedId} />
+                  <FileRow
+                    repoId={repoId}
+                    prompt={prompt}
+                    selected={prompt.id === selectedId}
+                    drafted={drafted.has(prompt.id)}
+                  />
                 </li>
               )
             }
@@ -242,6 +383,7 @@ export function PromptsPane({
                         prompt={prompt}
                         selected={prompt.id === selectedId}
                         spotted={prompt.id === codeSpotId}
+                        drafted={drafted.has(prompt.id)}
                       />
                     </li>
                   ))}
@@ -251,6 +393,7 @@ export function PromptsPane({
           })}
         </ul>
       )}
+      {newDrafts.length > 0 && <DraftsGroup repoId={repoId} drafts={newDrafts} />}
     </>
   )
 }

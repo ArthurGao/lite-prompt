@@ -15,7 +15,8 @@ import { routeTree } from '@/routeTree.gen'
 /** Origin for the test client: Node's `Request` needs an absolute URL. */
 const ORIGIN = 'http://viewer.test'
 
-export type Reply = { status?: number; body: unknown }
+/** A JSON reply, or raw text when `contentType` is set (e.g. a `text/x-diff` patch). */
+export type Reply = { status?: number; body: unknown; contentType?: string }
 export type ApiHandler = (url: URL) => Reply | undefined
 /** An `ApiHandler` that may also read the request (method, body) or hold it open (a Promise). */
 export type RequestHandler = (
@@ -35,9 +36,10 @@ export function mockApi(handler: RequestHandler) {
       status: 404,
       body: { error: { code: 'not_found', message: `no fixture for ${url.pathname}` } },
     }
-    return new Response(JSON.stringify(reply.body), {
+    const raw = reply.contentType !== undefined
+    return new Response(raw ? String(reply.body) : JSON.stringify(reply.body), {
       status: reply.status ?? 200,
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': reply.contentType ?? 'application/json' },
     })
   })
   vi.stubGlobal('fetch', fetchMock)

@@ -1,5 +1,8 @@
-import { queryOptions } from '@tanstack/react-query'
+import { mutationOptions, queryOptions, skipToken } from '@tanstack/react-query'
 import {
+  draftAnalyze,
+  draftDiff,
+  draftPatch,
   getContent,
   getDiff,
   getInfo,
@@ -8,6 +11,8 @@ import {
   listRepos,
   listVersions,
 } from '@/client/sdk.gen'
+import type { DraftPatchRequest, Side } from '@/client/types.gen'
+import { writeHeaders } from './token'
 
 /** Query factories over the generated client; every history call names its snapshot (`at`). */
 
@@ -105,5 +110,99 @@ export function diffQuery(repoId: string, at: string, sides: DiffSides, full: bo
         })
       ).data,
     staleTime: sides.leftRev === WORKTREE || sides.rightRev === WORKTREE ? LIVE : Infinity,
+  })
+}
+
+/**
+ * A draft's text in a query key: its length and FNV-1a (32-bit) hash. Keys stay small however long
+ * the draft (each keystroke pause makes one), and the text itself is only closed over by the
+ * request. Two texts sharing a key would need equal length and hash.
+ */
+function textDigest(text: string): string {
+  let hash = 0x811c9dc5
+  for (let i = 0; i < text.length; i += 1) {
+    hash ^= text.charCodeAt(i)
+    hash = Math.imul(hash, 0x01000193)
+  }
+  return `${text.length}:${(hash >>> 0).toString(16)}`
+}
+
+/** Draft answers are fixed for their inputs; every keystroke pause is a key, so keep few of them. */
+const DRAFT_GC = 60_000
+
+/**
+ * The draft editor's footer (design §21.4): tokens and variables of `text`. The caller debounces
+ * `text` (500 ms). `path` is a label; a prompt in code's id (`path#symbol`) reads placeholders.
+ */
+export function draftAnalyzeQuery(repoId: string, at: string, path: string, text: string) {
+  return queryOptions({
+    queryKey: ['draft-analyze', repoId, at, path, textDigest(text)],
+    queryFn: async ({ signal }) =>
+      (
+        await draftAnalyze({
+          path: { repo_id: repoId },
+          body: { at, path, text },
+          headers: writeHeaders(),
+          signal, // a superseded keystroke's request is aborted
+          throwOnError: true,
+        })
+      ).data,
+    staleTime: Infinity,
+    gcTime: DRAFT_GC,
+  })
+}
+
+/** The draft side of a compare: which side it is, its label and its text (never stored server-side). */
+export type DraftSideText = { side: 'left' | 'right'; path: string; text: string }
+
+/**
+ * A draft against a known version (`POST /draft/diff`, design §21.3): the same `Diff` as `GET /diff`.
+ * Skipped while the known side is not resolved yet (`known` undefined).
+ */
+export function draftDiffQuery(
+  repoId: string,
+  at: string,
+  known: Side | undefined,
+  draft: DraftSideText,
+  full: boolean,
+) {
+  const drafted = { path: draft.path, text: draft.text }
+  return queryOptions({
+    queryKey: ['draft-diff', repoId, at, known, draft.side, draft.path, textDigest(draft.text), full],
+    queryFn: known
+      ? async ({ signal }) =>
+          (
+            await draftDiff({
+              path: { repo_id: repoId },
+              body: {
+                at,
+                left: draft.side === 'left' ? drafted : known,
+                right: draft.side === 'right' ? drafted : known,
+                ...(full ? { context: -1 } : {}),
+              },
+              headers: writeHeaders(),
+              signal,
+              throwOnError: true,
+            })
+          ).data
+      : skipToken,
+    staleTime: known?.rev === WORKTREE ? LIVE : Infinity,
+    gcTime: DRAFT_GC,
+  })
+}
+
+/** A draft's patch (`POST /draft/patch`, design §21.3): the `text/x-diff` body as text. */
+export function draftPatchMutation(repoId: string) {
+  return mutationOptions({
+    mutationFn: async (body: DraftPatchRequest) =>
+      (
+        await draftPatch({
+          path: { repo_id: repoId },
+          body,
+          headers: writeHeaders(),
+          parseAs: 'text',
+          throwOnError: true,
+        })
+      ).data,
   })
 }

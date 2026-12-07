@@ -14,6 +14,7 @@ import { Route as GuideRouteImport } from './routes/guide'
 import { Route as ReposRepoIdRouteImport } from './routes/repos.$repoId'
 import { Route as ReposRepoIdIndexRouteImport } from './routes/repos.$repoId.index'
 import { Route as ReposRepoIdCompareRouteImport } from './routes/repos.$repoId.compare'
+import { Route as ReposRepoIdDraftRouteImport } from './routes/repos.$repoId.draft'
 
 const IndexRoute = IndexRouteImport.update({
   id: '/',
@@ -40,18 +41,25 @@ const ReposRepoIdCompareRoute = ReposRepoIdCompareRouteImport.update({
   path: '/compare',
   getParentRoute: () => ReposRepoIdRoute,
 } as any)
+const ReposRepoIdDraftRoute = ReposRepoIdDraftRouteImport.update({
+  id: '/draft',
+  path: '/draft',
+  getParentRoute: () => ReposRepoIdRoute,
+} as any)
 
 export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
   '/guide': typeof GuideRoute
   '/repos/$repoId': typeof ReposRepoIdRouteWithChildren
   '/repos/$repoId/compare': typeof ReposRepoIdCompareRoute
+  '/repos/$repoId/draft': typeof ReposRepoIdDraftRoute
   '/repos/$repoId/': typeof ReposRepoIdIndexRoute
 }
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
   '/guide': typeof GuideRoute
   '/repos/$repoId/compare': typeof ReposRepoIdCompareRoute
+  '/repos/$repoId/draft': typeof ReposRepoIdDraftRoute
   '/repos/$repoId': typeof ReposRepoIdIndexRoute
 }
 export interface FileRoutesById {
@@ -60,6 +68,7 @@ export interface FileRoutesById {
   '/guide': typeof GuideRoute
   '/repos/$repoId': typeof ReposRepoIdRouteWithChildren
   '/repos/$repoId/compare': typeof ReposRepoIdCompareRoute
+  '/repos/$repoId/draft': typeof ReposRepoIdDraftRoute
   '/repos/$repoId/': typeof ReposRepoIdIndexRoute
 }
 export interface FileRouteTypes {
@@ -69,15 +78,22 @@ export interface FileRouteTypes {
     | '/guide'
     | '/repos/$repoId'
     | '/repos/$repoId/compare'
+    | '/repos/$repoId/draft'
     | '/repos/$repoId/'
   fileRoutesByTo: FileRoutesByTo
-  to: '/' | '/guide' | '/repos/$repoId/compare' | '/repos/$repoId'
+  to:
+    | '/'
+    | '/guide'
+    | '/repos/$repoId/compare'
+    | '/repos/$repoId/draft'
+    | '/repos/$repoId'
   id:
     | '__root__'
     | '/'
     | '/guide'
     | '/repos/$repoId'
     | '/repos/$repoId/compare'
+    | '/repos/$repoId/draft'
     | '/repos/$repoId/'
   fileRoutesById: FileRoutesById
 }
@@ -124,16 +140,25 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof ReposRepoIdCompareRouteImport
       parentRoute: typeof ReposRepoIdRoute
     }
+    '/repos/$repoId/draft': {
+      id: '/repos/$repoId/draft'
+      path: '/draft'
+      fullPath: '/repos/$repoId/draft'
+      preLoaderRoute: typeof ReposRepoIdDraftRouteImport
+      parentRoute: typeof ReposRepoIdRoute
+    }
   }
 }
 
 interface ReposRepoIdRouteChildren {
   ReposRepoIdCompareRoute: typeof ReposRepoIdCompareRoute
+  ReposRepoIdDraftRoute: typeof ReposRepoIdDraftRoute
   ReposRepoIdIndexRoute: typeof ReposRepoIdIndexRoute
 }
 
 const ReposRepoIdRouteChildren: ReposRepoIdRouteChildren = {
   ReposRepoIdCompareRoute: ReposRepoIdCompareRoute,
+  ReposRepoIdDraftRoute: ReposRepoIdDraftRoute,
   ReposRepoIdIndexRoute: ReposRepoIdIndexRoute,
 }
 

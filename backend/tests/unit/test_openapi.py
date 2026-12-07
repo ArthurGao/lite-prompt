@@ -35,6 +35,9 @@ def test_operation_ids() -> None:
         "listVersions",
         "getContent",
         "getDiff",
+        "draftDiff",  # P9 (design §21.3)
+        "draftAnalyze",
+        "draftPatch",
     }
 
 

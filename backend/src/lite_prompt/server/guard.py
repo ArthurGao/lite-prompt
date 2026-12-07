@@ -3,9 +3,9 @@
 Binding to loopback stops other machines, not the user's own browser: a page can POST to
 127.0.0.1 (CSRF) or rebind its own domain to 127.0.0.1 and read the replies (DNS rebinding).
 So every request needs a loopback Host and, when it has one, a loopback Origin; a write also
-needs the viewer's own Origin, this process's token and a body of at most 4 KB, counted as it
-arrives. No CORS headers are ever sent. Copied from lite-eval `server/guard.py` (itself from
-llm-gateway's), with lite-prompt's header and limit.
+needs the viewer's own Origin, this process's token and a body of at most 4 KB (512 KB on the
+paths the app names), counted as it arrives. No CORS headers are ever sent. Copied from
+lite-eval `server/guard.py` (itself from llm-gateway's), with lite-prompt's header and limit.
 
 Served mode (design §17.3) replaces the loopback rule: every request must carry the proxy's
 shared secret (compared in constant time), the Host must be the configured public origin's and an
@@ -16,6 +16,7 @@ origin and the token, as in local mode.
 
 import ipaddress
 import secrets
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from urllib.parse import urlsplit
 
@@ -25,6 +26,7 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 from lite_prompt.contracts import ErrorBody, ErrorInfo
 
 MAX_BODY = 4 * 1024
+MAX_LARGE_BODY = 512 * 1024  # the paths the app names as taking a large body (design §21.3)
 TOKEN_HEADER = "x-lite-prompt-token"
 PROXY_HEADER = "x-lite-prompt-proxy"
 MIN_PROXY_SECRET = 32
@@ -111,13 +113,21 @@ async def _reply(send: Send, status: int, message: str, code: str) -> None:
 class Guard:
     """Pure ASGI middleware enforcing design §13. `origins`: the viewer's own origins, e.g.
     {"http://127.0.0.1:8780"}; `token`: this process's write token; `served`: served mode's
-    settings (then the public origin is the only write origin and `origins` is ignored)."""
+    settings (then the public origin is the only write origin and `origins` is ignored);
+    `large_body(path)`: whether a write to `path` may carry MAX_LARGE_BODY bytes, not MAX_BODY."""
 
     def __init__(
-        self, app: ASGIApp, *, origins: set[str], token: str, served: Served | None = None
+        self,
+        app: ASGIApp,
+        *,
+        origins: set[str],
+        token: str,
+        served: Served | None = None,
+        large_body: Callable[[str], bool] = lambda _: False,
     ) -> None:
         self.app = app
         self.served = served
+        self.large_body = large_body
         if served is not None:
             origins = {served.public_origin}
         self.origins = {o.rstrip("/").lower() for o in origins}
@@ -215,14 +225,15 @@ class Guard:
         await self._bounded(scope, receive, with_cors, headers)
 
     async def _bounded(self, scope: Scope, receive: Receive, send: Send, headers: Headers) -> None:
-        """A write's body, at most MAX_BODY bytes however it is declared, replayed to the app."""
+        """A write's body, at most its path's limit however declared, replayed to the app."""
+        limit = MAX_LARGE_BODY if self.large_body(scope["path"]) else MAX_BODY
         declared = headers.get("content-length")
-        if declared is not None and declared.isdigit() and int(declared) > MAX_BODY:
-            await _reply(send, 413, f"a request body is at most {MAX_BODY} bytes", "too_large")
+        if declared is not None and declared.isdigit() and int(declared) > limit:
+            await _reply(send, 413, f"a request body is at most {limit} bytes", "too_large")
             return
-        body = await _read_body(receive)
+        body = await _read_body(receive, limit)
         if body is None:
-            await _reply(send, 413, f"a request body is at most {MAX_BODY} bytes", "too_large")
+            await _reply(send, 413, f"a request body is at most {limit} bytes", "too_large")
             return
         await self.app(scope, _replay(body), send)
 
@@ -244,8 +255,8 @@ def _health_probe(scope: Scope, headers: Headers) -> bool:
     )
 
 
-async def _read_body(receive: Receive) -> bytes | None:
-    """The whole body, or None once it passes MAX_BODY (counted, whatever Content-Length says)."""
+async def _read_body(receive: Receive, limit: int) -> bytes | None:
+    """The whole body, or None once it passes limit (counted, whatever Content-Length says)."""
     chunks: list[bytes] = []
     size = 0
     while True:
@@ -254,7 +265,7 @@ async def _read_body(receive: Receive) -> bytes | None:
             return b"".join(chunks)
         chunk = message.get("body", b"")
         size += len(chunk)
-        if size > MAX_BODY:
+        if size > limit:
             return None
         chunks.append(chunk)
         if not message.get("more_body", False):

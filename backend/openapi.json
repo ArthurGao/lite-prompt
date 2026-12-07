@@ -208,14 +208,30 @@
             "type": "boolean"
           },
           "left": {
-            "$ref": "#/components/schemas/Side"
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Side"
+              },
+              {
+                "$ref": "#/components/schemas/DraftRef"
+              }
+            ],
+            "title": "Left"
           },
           "newline_style_changed": {
             "title": "Newline Style Changed",
             "type": "boolean"
           },
           "right": {
-            "$ref": "#/components/schemas/Side"
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Side"
+              },
+              {
+                "$ref": "#/components/schemas/DraftRef"
+              }
+            ],
+            "title": "Right"
           },
           "summary": {
             "$ref": "#/components/schemas/DiffSummary"
@@ -349,6 +365,175 @@
           "words_removed"
         ],
         "title": "DiffSummary",
+        "type": "object"
+      },
+      "DraftAnalysis": {
+        "additionalProperties": false,
+        "description": "The editor's live footer: the draft's token estimate and template variables.",
+        "properties": {
+          "tokens": {
+            "$ref": "#/components/schemas/TokenCount"
+          },
+          "variables": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Variables"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "tokens",
+          "variables"
+        ],
+        "title": "DraftAnalysis",
+        "type": "object"
+      },
+      "DraftAnalyzeRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "at": {
+            "title": "At",
+            "type": "string"
+          },
+          "path": {
+            "title": "Path",
+            "type": "string"
+          },
+          "text": {
+            "title": "Text",
+            "type": "string"
+          }
+        },
+        "required": [
+          "at",
+          "path",
+          "text"
+        ],
+        "title": "DraftAnalyzeRequest",
+        "type": "object"
+      },
+      "DraftDiffRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "at": {
+            "title": "At",
+            "type": "string"
+          },
+          "context": {
+            "default": 3,
+            "minimum": -1.0,
+            "title": "Context",
+            "type": "integer"
+          },
+          "left": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Side"
+              },
+              {
+                "$ref": "#/components/schemas/DraftSide"
+              }
+            ],
+            "title": "Left"
+          },
+          "right": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Side"
+              },
+              {
+                "$ref": "#/components/schemas/DraftSide"
+              }
+            ],
+            "title": "Right"
+          }
+        },
+        "required": [
+          "at",
+          "left",
+          "right"
+        ],
+        "title": "DraftDiffRequest",
+        "type": "object"
+      },
+      "DraftPatchRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "at": {
+            "title": "At",
+            "type": "string"
+          },
+          "base": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Side"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "path": {
+            "title": "Path",
+            "type": "string"
+          },
+          "text": {
+            "title": "Text",
+            "type": "string"
+          }
+        },
+        "required": [
+          "at",
+          "base",
+          "path",
+          "text"
+        ],
+        "title": "DraftPatchRequest",
+        "type": "object"
+      },
+      "DraftRef": {
+        "additionalProperties": false,
+        "description": "A draft side as a response names it (design §21.3): its label, never its text.",
+        "properties": {
+          "draft": {
+            "const": true,
+            "title": "Draft",
+            "type": "boolean"
+          },
+          "path": {
+            "title": "Path",
+            "type": "string"
+          }
+        },
+        "required": [
+          "path",
+          "draft"
+        ],
+        "title": "DraftRef",
+        "type": "object"
+      },
+      "DraftSide": {
+        "additionalProperties": false,
+        "description": "A draft in a request: its text and a path that is only a label (never opened).",
+        "properties": {
+          "path": {
+            "title": "Path",
+            "type": "string"
+          },
+          "text": {
+            "title": "Text",
+            "type": "string"
+          }
+        },
+        "required": [
+          "path",
+          "text"
+        ],
+        "title": "DraftSide",
         "type": "object"
       },
       "ErrorBody": {
@@ -842,6 +1027,7 @@
       },
       "Side": {
         "additionalProperties": false,
+        "description": "A known version: a prompt's id and one of its revs, checked against the allow-list.",
         "properties": {
           "path": {
             "title": "Path",
@@ -1610,6 +1796,186 @@
           }
         },
         "summary": "Getdiff"
+      }
+    },
+    "/api/repos/{repo_id}/draft/analyze": {
+      "post": {
+        "description": "Tokens and template variables of a draft, for the editor's footer.",
+        "operationId": "draftAnalyze",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "repo_id",
+            "required": true,
+            "schema": {
+              "title": "Repo Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DraftAnalyzeRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DraftAnalysis"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Bad input, unknown resource, unreadable"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "git failed, timed out or unreachable"
+          }
+        },
+        "summary": "Draftanalyze"
+      }
+    },
+    "/api/repos/{repo_id}/draft/diff": {
+      "post": {
+        "description": "A draft against a known version; the draft side is named, never echoed.",
+        "operationId": "draftDiff",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "repo_id",
+            "required": true,
+            "schema": {
+              "title": "Repo Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DraftDiffRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Diff"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Bad input, unknown resource, unreadable"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "git failed, timed out or unreachable"
+          }
+        },
+        "summary": "Draftdiff"
+      }
+    },
+    "/api/repos/{repo_id}/draft/patch": {
+      "post": {
+        "description": "A patch `git apply` accepts (base → draft, or a new file), as a download.",
+        "operationId": "draftPatch",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "repo_id",
+            "required": true,
+            "schema": {
+              "title": "Repo Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DraftPatchRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "text/x-diff": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Bad input, unknown resource, unreadable"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "git failed, timed out or unreachable"
+          }
+        },
+        "summary": "Draftpatch"
       }
     },
     "/api/repos/{repo_id}/prompts": {
