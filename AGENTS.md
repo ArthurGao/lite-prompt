@@ -38,10 +38,10 @@ If a change must contradict the design, update the design in the same change and
 
 ## Current stage
 
-**P0–P5 done (2026-12-07)**: history (main-line versions, marks, working copy), diff with word highlights,
-template variables and token estimates, GitHub sources, served mode behind Caddy and the Docker kit (design §15
-stage records). Next: deploying to the Oracle VM (owner decisions open), then P6 home page, merge expansion,
-polish and release.
+**P0–P5b done (2026-12-07)**: history, marks, working copy, diff, template variables, tokens, GitHub sources,
+served mode, split deployment; live as a public demo — page `https://lite-prompt.vercel.app`, API on the
+`cairn-demo` Oracle VM (`~/lite-prompt/deploy`, own Caddy; design §15 stage records, §17.6). Next: P6 home page,
+merge expansion, polish and release.
 
 ## Rules
 

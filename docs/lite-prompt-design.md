@@ -581,7 +581,31 @@ path is taken for a clone": clones land in `.<name>.partial` and are renamed onl
 Open for the owner: the domain for the served deployment, which VM, whether private repos are listed (token), amd64
 build not yet verified.
 
-### Review records
+#### P5b — 2026-12-07, split deployment, then a public demo
+
+Built: backend `cors_origin` (the guard answers preflights and adds the CORS headers for that origin only; its
+writes need no page token), the Vercel sign-in gate (Routing Middleware, HMAC session cookie, `/api/auth/*`
+functions, credential as `Authorization: Basic`; a subagent in its own worktree, 20 mutations caught, its own Codex
+review: one finding fixed, one partly rejected with the reason), the standalone Caddyfile's CORS gate, then — owner
+decision, the page is shown to interviewers and costs nothing — an explicit public switch: `VITE_PUBLIC_ACCESS=true`
+and `deploy/Caddyfile.public`. A first plan shared cairn's Caddy through an imported site file (built, rehearsed
+with cairn's own `rehearse.sh public`: smoke and 4 e2e green, Codex-reviewed); dropped when the owner chose to stop
+cairn's demo, which had in fact been stopped for three weeks; cairn's repository was left unchanged.
+
+Deployed: the API on `cairn-demo` (lite-prompt's own Caddy, Let's Encrypt for `lite-prompt.<ip>.sslip.io`, four
+public repos: lite-rag, lite-mem, lite-eval, llm-steward); the page at `https://lite-prompt.vercel.app` (project
+`lite-prompt`, Root Directory `frontend`, git deploys from `main`). Checked from outside: the API's preflight for the
+page origin 204, another origin 403, the app port unreachable; in a browser on the Vercel URL, with no sign-in: the
+repo list, lite-rag's prompts and versions with a real o200k estimate, a compare with word highlights, a variable
+chip and the token delta. Checks: backend 366 passed, frontend 142 passed, e2e 3 passed, CI green on `main`.
+
+Found on the way: the config file must be readable by the container's user (uid 10001), so `lite-prompt.toml` is
+644 (it holds no secret) and only `.env` is 600; the bcrypt hash in `.env` must stay single-quoted (Compose
+interpolates `$`); the default Caddyfile without credentials answers 401 to everyone (closed, checked). Vercel: the
+MCP tools could not create the project or its env (403), the CLI could; a new project starts with Vercel
+Authentication on preview URLs only and git deployments disabled (enabled).
+
+
 
 - **2026-12-07, builder check (subagent) of the first draft**: `--follow` misbehaves on merges; Jinja's
   `find_undeclared_variables` fails on lite-rag's custom filters; default glob caught `__init__.py`; tag lookup
