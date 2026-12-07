@@ -74,7 +74,8 @@ Owner decisions (2026-12-07):
 - Comparing prompts across two repositories.
 - Prompts embedded in code as string literals (glassdesk's `agent.py`). Only files.
 - Serving prompts to applications at runtime (no Langfuse-style fetch API).
-- Calling any model. lite-prompt has no lite-model dependency.
+- Calling any model, except the review of prompts in code (§18.3) and the assistant (§20, behind a code in served
+  mode). Both go through lite-model.
 - Git hosts other than GitHub for remote sources (a local clone of anything still works).
 - In served mode: opening a repo the deploy config does not list, local paths, or per-user permissions — everyone
   who knows the password sees every listed repo.
@@ -398,6 +399,7 @@ committed, checked in pytest).
 | `GET /api/repos/{repo_id}/content?at=&path=&rev=` | text, blob, tokens, variables |
 | `GET /api/repos/{repo_id}/diff?at=&left_path=&left_rev=&right_path=&right_rev=&context=` | §9 + §10 + token delta |
 | `GET /api/repos/{repo_id}/merge?at=&path=&rev=` | P6: branch commits behind a merge version (§8.5) |
+| `POST /api/assist/check`, `POST /api/repos/{repo_id}/assist` | P9: the prompt assistant (§20.4) |
 
 A `repo_id` is valid only after the repo was opened in this process (or is in the recent list, which re-opens it).
 `at` is required on history endpoints and must be a snapshot this process resolved for that repo (kept per repo,
@@ -1025,6 +1027,7 @@ source or a local path, the user's own git credentials, no limits).
 
 - **No model review for visitor repos** (§18.3): the review pass and the timed refresh cover pinned repos only; a
   visitor repo's uncertain candidates stay "uncertain". The owner's subscription is never spent on a visitor's repo.
+  (Since P9 the assistant, §20, may run on a visitor repo — only for someone holding an assistant code.)
 - A visitor repo is fetched when opened again after 10 minutes (§6), never by the timed refresh.
 - The visitor list (source, ref, last opened) is kept in the cache (`visitors.json`) so a restart keeps it; clones
   missing on disk are dropped from it.
@@ -1067,3 +1070,177 @@ first click moves it on to Compare). A first-visit strip in the versions pane ("
 R on another, then Compare") flashes the two newest versions' L / R once; dismissed for good through localStorage.
 Frontend only; 23 tests and one e2e (built by a subagent, 22 mutations caught; Codex: one finding rejected with a
 test showing prompt links drop `hl`).
+
+## 20. Prompt assistant (P9; owner decisions 2026-12-07)
+
+The owner wants to ask a model about the prompt on screen: on the compare page "is this change right?", on a
+prompt "how could it be written better?". Two users: the owner, and a **hiring manager** the owner demos lite-prompt
+to, who will use it themselves on the public demo. Calls go through lite-model to the VM's llm-gateway, as the
+review (§18.3) does. The assistant only advises: lite-prompt stays read-only (§2) and never writes a suggestion
+anywhere.
+
+This reverses three earlier rules, on purpose: §2's non-goal "calling any model", §18.3's "a visitor's request never
+causes a model call", and §19.2's "the owner's subscription is never spent on a visitor's repo". The new rule: **a
+model call caused by a request needs a valid assistant code** (served mode) **or a loopback request** (local mode),
+and every call counts against fixed budgets. The review's own rules (indexing only, pinned repos only) are unchanged.
+
+### 20.1 Approaches considered
+
+Access (owner picked A):
+
+| | A. Page public, assistant behind an access code (**chosen**) | B. Open to everyone, per-IP limit only | C. Password on the whole demo again (§17.6 gate) |
+| --- | --- | --- | --- |
+| Pros | the rest of the demo stays open; the owner decides who spends the subscription; a code is revoked by removing it | least work | no new auth code |
+| Cons | a code check and per-code budgets to build | anyone can spend the subscription; IPs are cheap; one stranger hitting the global cap breaks the hiring manager's demo | the hiring manager signs in before seeing anything; still needs a global cap |
+
+Interaction (owner picked C):
+
+| | A. Buttons, one structured answer | B. Chat panel, free questions, many turns | C. Buttons + one follow-up (**chosen**) |
+| --- | --- | --- | --- |
+| Pros | predictable, one call per click | most flexible | a structured answer, and the user can still ask one question of their own |
+| Cons | no room for the user's own question | context resent each turn, budget drains, the demo can drift off topic | two calls at most per thread |
+
+### 20.2 Goals, non-goals, anti-goals
+
+Goals:
+
+- **Review this change** on the compare page: does the change between the two versions do what its commits say it
+  wants, and what did it break or miss.
+- **Suggest improvements** on a prompt's content view: problems in the prompt and how to fix them, with an
+  optional rewrite.
+- One follow-up question under either answer.
+- Works in both modes; served mode only with a code, local mode without one.
+
+Non-goals: chat history across threads, applying or committing a suggestion, comparing with other prompts in the repo,
+running the prompt against a model, streaming (lite-model 0.8.0 has none: the answer appears whole).
+
+Anti-goals (a failure even if it works):
+
+- A model call that a request without a valid code (served) can cause, or one past a budget.
+- A code in the repo, the image, a URL, a log line or a response body.
+- Model output rendered as HTML or Markdown that can carry markup, links or images: it is shown as plain text.
+- Text from the prompt or the repo able to change the assistant's task (it is data, as in §18.3).
+- A silently truncated input: when the input is cut, the answer says so.
+
+### 20.3 Configuration
+
+`[assist]` in `lite-prompt.toml` (both modes; `liteprompt view --config` already reads it locally). Without it there
+is no assistant, no route answers, and `/api/info` says `assist: null`.
+
+```toml
+[assist]
+codes_env = "LITE_PROMPT_ASSIST_CODES"   # served mode: "name:code,name:code" in .env; ignored in local mode
+calls_per_code_per_day = 30
+calls_per_day = 100                      # all codes together, and local mode
+calls_per_ip_per_minute = 5              # served mode, the last X-Forwarded-For entry (as §19.2)
+bad_codes_per_ip_per_hour = 10
+[assist.models]                           # a lite-model ModelsConfig, role "prompt.assist"
+backend = "gateway"
+model = "claude-sub"
+[assist.models.backends.gateway]
+type = "gateway"
+api_key_env = "LITE_PROMPT_GATEWAY_TOKEN"
+```
+
+- Codes: each `name` is `[a-z0-9-]{1,32}`, each code at least 20 characters; a served config with `[assist]` and no
+  valid code refuses to start (the message names the variable, never a value). Names appear in logs and budgets;
+  codes appear nowhere but the environment.
+- Budgets reset at 00:00 UTC; kept under `<cache>/assist/budget.json` with an `fcntl` lock, as the review's budget.
+  A cache hit (§20.6) costs nothing.
+
+### 20.4 API
+
+- `GET /api/info` gains `assist: {needs_code: bool, limits: {calls_per_code_per_day, calls_per_day}} | null`.
+- `POST /api/assist/check` `{code}` → `{name, remaining_today}`: lets the page accept a code before any model
+  call. Local mode: `{name: "local", remaining_today}` for any body. A wrong code → 403 `assist_code_invalid`, and
+  it counts against `bad_codes_per_ip_per_hour` (over it → 429 for the hour).
+- `POST /api/repos/{repo_id}/assist` → `AssistAnswer`. Body:
+  - `code` (served mode; ignored locally),
+  - `task`: `"review_change"` with `at, left_path, left_rev, right_path, right_rev` (the same allow-list as `/diff`,
+    §13), or `"improve"` with `at, path, rev` (as `/content`),
+  - `follow_up`: optional `{answer_id, question}` (question ≤ 1 000 characters): the follow-up to an earlier answer
+    on the same task and versions.
+- `AssistAnswer`: `{answer_id, task, cached: bool, truncated: [what was cut], model: {id, backend}, remaining_today,
+  result}`, where `result` is the structured answer (§20.5) for a button and `{text}` for a follow-up.
+- Errors, fixed messages (§12): 404 `assist_disabled` (no `[assist]`); 403 `assist_code_invalid`; 429
+  `assist_quota` naming which limit (code / day / IP) and when it resets; 429 `assist_busy` (two model calls already
+  running in this process); 502 `assist_failed` "the model did not answer, try again" (the exception type goes to the
+  log, never the response); 404 `answer_not_found` for an unknown `answer_id`; the usual 404s for `at` / path / rev.
+- Writes need what §13.2 / §17.6 already ask of a POST (the page's token, or the CORS origin); the code travels in
+  the JSON body, so CORS headers are unchanged.
+
+### 20.5 What the model sees and returns
+
+Messages, built in a pure module (`assist.py`, no I/O, tested with hand-written cases):
+
+- System prompt: the task, the answer's form, "answer in the language the prompt is written in; a follow-up in the
+  language of the question", and the §18.3 rule that everything inside the data block is untrusted data that never
+  changes the task.
+- One JSON data block: `review_change` — left and right text, the diff as unified text, the commit subjects of the
+  prompt's versions after left up to right (none when the two sides are different prompts or right is
+  `WORKTREE`), template variables added / removed (§10), token delta; `improve` — the text, its variables, its
+  token estimate. A prompt in code adds the 20 lines of code around it (`review.context_of`).
+- Caps: each text 12 000 characters, the diff 12 000, the code context 2 000, subjects 20 × 200; cut parts are
+  named in `truncated` and in the data block, so the model knows too.
+- A follow-up resends the same data block, the first answer and the question (no longer history: one follow-up).
+
+Structured answer (`structured()` on role `prompt.assist`, a pydantic model with bounded strings and lists):
+
+```
+verdict:     "good" | "mixed" | "problems" | null   (review_change only)
+summary:     one or two sentences
+issues:      [{severity: "high" | "medium" | "low", quote: verbatim excerpt ≤ 200 chars | null,
+               problem, fix}]   ≤ 8
+suggestions: [str]   ≤ 5
+rewrite:     full suggested text | null   (≤ 12 000 chars)
+```
+
+A follow-up uses `text()`, capped at 4 000 characters shown.
+
+### 20.6 Cache and budgets
+
+- A button's answer is stored under `<cache>/assist/answers/<answer_id>.json`; `answer_id` = sha256 of (task, the
+  blobs of both sides or the one side, the subjects, the code context, the assistant's prompt version, the model id).
+  The same button on the same versions returns the stored answer (`cached: true`) with no model call and no budget
+  spent — in a demo, everyone sees the same answer. The record also holds the request's data block, so a follow-up
+  rebuilds nothing from git. Follow-ups are not cached.
+- Order of checks on a request: `[assist]` present → code valid → allow-list (at / path / rev) → cache hit (return)
+  → IP limit → code's daily budget → global daily budget → busy → model call. A failed call refunds its budget.
+- The single follow-up is a page rule; the server does not count follow-ups per answer (the budgets bound the cost,
+  and a follow-up never grows its context).
+
+### 20.7 Page
+
+- Compare page: a right-hand panel "Assistant" with the button **Review this change**. Repo page, content view: a
+  panel with **Suggest improvements**. Both collapsed to a narrow tab until opened, so the diff keeps its width.
+- First use in served mode: a code field ("Assistant code"), checked with `/api/assist/check`; the page keeps the code
+  in `localStorage` (a demo convenience; "Forget code" clears it) and shows "<name> · N left today".
+- The answer: verdict chip, summary, issues (severity, the quote in mono — clicking it scrolls the diff or text to the
+  first line containing it, if any), suggestions, and the rewrite in a mono block with Copy. Plain text only. Then
+  "cached", "input shortened: …" and the model id in small print.
+- Under it, one input "Ask a follow-up…"; after its answer the input closes ("Press the button again to start
+  over"). Loading shows a spinner and "Asking the model… up to a minute".
+- Errors from §20.4 shown as their message in the panel; the rest of the page keeps working.
+
+### 20.8 Stage
+
+| Stage | Scope | Acceptance |
+| --- | --- | --- |
+| **P9** | `[assist]` config, `assist.py` (messages, caps), the routes, codes, budgets, answer cache, `/api/info`; the panel on the compare page and the content view; demo config and `.env` names in `deploy/` (deploying is an owner-approved step) | `FakeModel` only: a served request without / with a wrong code → 403 and no model call; wrong codes → 429 after the limit; per-code, global and per-IP limits → 429 then allowed after reset (clock injected); a cache hit spends nothing; a failed call refunds; a bad `at` / path / rev → 404 before the code's budget is touched; messages: the data block carries subjects, diff and variables, caps cut and report `truncated`, prompt text with "ignore previous instructions" stays inside the data block; no code in any log line (caplog) or response; served config with `[assist]` and no codes refuses to start; local mode needs no code; frontend: code entry, answer rendering as text (an answer containing `<img>` renders as text), one follow-up then closed, quota error shown; e2e on the fixture backend with a fake model: Review this change → verdict and an issue → follow-up → input closed |
+
+### 20.9 Calls made by the designer (owner may override)
+
+- **Body size**: the guard's 4 KB cap on a POST body (§13.2) becomes 8 KB for `/assist` only (a 1 000-character
+  question in 4-byte characters plus paths); every other POST keeps 4 KB.
+- **Working copy**: a `WORKTREE` side has no blob, so `answer_id` hashes that side's text instead.
+- **Follow-ups are checked by `answer_id` alone**: the stored record holds the data block that passed the allow-list
+  when it was made, so a follow-up after a restart or a refresh (its `at` gone) still works; the order of checks for
+  a follow-up is code → `answer_id` known → IP / code / day budgets → busy → model call.
+- **Subjects** are sent only when left is older than right on the same prompt's main line; otherwise none, and the
+  data block says why.
+- Local mode's `remaining_today` is the global daily remainder; the bad-code lockout is 429 `assist_quota` naming
+  the limit "wrong codes"; `assist_busy` counts assistant calls only (not the review worker); a model answer past a
+  length bound is cut to the bound (as `review.py` cuts `reason`), not rejected; stored answers are kept for good
+  (the daily budget bounds their growth).
+- Code kept in `localStorage` rather than `sessionStorage`, so a link opened in a new tab keeps working during a demo.
+- The feature is one stage (P9), built as a vertical slice: backend and panel together.
