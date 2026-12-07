@@ -3,6 +3,10 @@
 # only what comes through here. A client's own X-Lite-Prompt-Proxy header is overwritten.
 # DOMAIN: a real name (Let's Encrypt), the VM's IP through sslip.io (a real certificate without a
 # domain), or localhost (Caddy's internal CA, for a rehearsal on the dev machine).
+# CORS_ORIGIN (design §17.6): the page's origin when it runs on Vercel. Its preflights pass without
+# the password (a browser sends them without credentials) and the 401s written here name it, so the
+# page can read them; the app answers CORS itself. Compose defaults it to https://cors.invalid,
+# which no browser sends.
 
 {$DOMAIN} {
 	encode zstd gzip
@@ -15,11 +19,23 @@
 		-Server
 	}
 
-	basic_auth /* {
+	@cors header Origin {$CORS_ORIGIN}
+	@gated not {
+		method OPTIONS
+		header Origin {$CORS_ORIGIN}
+	}
+
+	basic_auth @gated {
 		{$BASIC_AUTH_USER} {$BASIC_AUTH_HASH}
 	}
 
 	reverse_proxy lite-prompt:8780 {
 		header_up X-Lite-Prompt-Proxy {$LITE_PROMPT_PROXY_SECRET}
+	}
+
+	handle_errors 401 {
+		header @cors Access-Control-Allow-Origin {$CORS_ORIGIN}
+		header @cors Vary Origin
+		respond 401
 	}
 }

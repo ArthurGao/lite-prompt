@@ -695,7 +695,50 @@ fixed set of repos.
   and Origin, `POST /api/repos` 405, a request without the proxy secret 403, the app's port unpublished, uid 10001 on
   a read-only root, no secret in `docker history`, `docker inspect` or the logs. The amd64 build is not yet verified.
 
-### 17.6 Not in P5
+### 17.6 Split deployment: the page on Vercel, the API on cairn-demo (P5b, owner decision 2026-12-07)
+
+The owner chose cairn's pattern (KB `projects/cairn/integrations/demo-deployment/`): the page runs on Vercel behind a
+sign-in page; the browser calls the API on the Oracle VM directly, with the same credential as basic auth; the API
+runs on the existing `cairn-demo` VM with **lite-prompt's own Caddy** (`deploy/compose.yaml`) — the owner stopped
+cairn's demo there on 2026-12-07, which frees 80 / 443 (a first plan shared cairn's Caddy through an imported site
+file; dropped with that decision); the hosts are Vercel's default domain and `<VM IP>.sslip.io` (the IP lives only
+in Vercel's and the VM's environment, never in this public repo).
+
+**Backend (served mode, `cors_origin`)**
+
+- `lite-prompt.toml` gains `cors_origin = "https://<project>.vercel.app"` (optional; exact origin, https, no path).
+- The guard accepts that Origin besides `public_origin`. For it, the app answers CORS itself: preflights (`OPTIONS`
+  with `Access-Control-Request-Method`) get 204 with `Access-Control-Allow-Origin: <cors_origin>`, `Vary: Origin`,
+  `Access-Control-Allow-Methods: GET, POST`, `Access-Control-Allow-Headers: Authorization, Content-Type`,
+  `Access-Control-Max-Age: 600`; every other response to that Origin carries `Access-Control-Allow-Origin` and
+  `Vary: Origin`. Never `*`, never credentials mode (`Allow-Credentials` stays absent: the page sends the
+  credential as an explicit `Authorization` header, not cookies).
+- A write (`POST /refresh`) from `cors_origin` needs no page token: the page on Vercel has none (the backend did
+  not serve it), and a cross-site page cannot make a browser send this origin, nor attach `Authorization` without a
+  preflight the app only grants to `cors_origin`. Writes from any other origin keep the token rule (§13.2).
+- The proxy secret and Host rules are unchanged; preflights pass through Caddy without the password (as cairn's).
+
+**Caddy (`deploy/Caddyfile`)**
+
+`CORS_ORIGIN` (from `.env`, default `https://cors.invalid`): `basic_auth` on everything except preflights from that
+origin, and the 401s Caddy writes name it so the page can read them (as cairn's Caddyfile does); the proxy secret
+and `reverse_proxy lite-prompt:8780` are unchanged.
+
+**Frontend on Vercel**
+
+- Project `lite-prompt`, Root Directory `frontend`, deploys from git. Env: `VITE_API_BASE` (the API's https origin,
+  build time), `DEMO_USER`, `DEMO_PASSWORD`, `SESSION_SECRET` (server only). A missing one closes the site.
+- Routing Middleware (`frontend/middleware.ts`) lets only `/login`, `/api/auth/*` and static assets through
+  without a valid session cookie (HMAC-signed with `SESSION_SECRET`, HttpOnly, Secure, SameSite=Lax, 12 h); others
+  redirect to `/login?next=<path>` (a `next` that is not a same-site path is ignored).
+- `POST /api/auth/login` (a Vercel function under `frontend/api/`; the viewer's own API lives on the VM, so
+  the Vercel project's `/api` is free) compares user and password in constant time, sets the cookie; the page
+  keeps the credential in `sessionStorage` and sends it as `Authorization: Basic` on every API call; sign-out
+  clears both. Locally (`pnpm dev`, and the viewer served by the backend) `VITE_API_BASE` is unset: same-origin, no
+  sign-in, as before.
+- One credential, two gates (Vercel's sign-in, Caddy's basic auth): rotate both together.
+
+### 17.7 Not in P5
 
 Per-user accounts, audit of who viewed what, a published image (GHCR), and running on any platform other than a
 Docker host. Each is a later stage on the owner's go-ahead.

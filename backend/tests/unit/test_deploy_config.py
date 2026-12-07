@@ -94,3 +94,21 @@ def test_model_is_frozen() -> None:
     config = DeployConfig.model_validate({"repos": [{"source": "o/r"}]})
     with pytest.raises(ValueError, match="frozen"):
         config.mode = "served"  # type: ignore[misc]
+
+
+def test_cors_origin_is_an_https_origin(tmp_path: Path) -> None:
+    from lite_prompt.deploy_config import load_config
+
+    good = tmp_path / "good.toml"
+    good.write_text(
+        'mode = "served"\npublic_origin = "https://api.example.org"\n'
+        'cors_origin = "https://Lite-Prompt.vercel.app/"\n[[repos]]\nsource = "o/r"\n'
+    )
+    assert load_config(good).cors_origin == "https://lite-prompt.vercel.app"
+    bad = tmp_path / "bad.toml"
+    bad.write_text(
+        'mode = "served"\npublic_origin = "https://api.example.org"\n'
+        'cors_origin = "http://lite-prompt.vercel.app"\n[[repos]]\nsource = "o/r"\n'
+    )
+    with pytest.raises(SourceError, match="cors_origin"):
+        load_config(bad)

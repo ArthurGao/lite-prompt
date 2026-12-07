@@ -39,6 +39,9 @@ class Served:
 
     public_origin: str
     proxy_secret: str = field(repr=False)
+    # the page's origin when it runs elsewhere (Vercel, design §17.6): CORS for it alone, and its
+    # writes need no page token (it has none; the credential travels as Authorization)
+    cors_origin: str | None = None
     host: tuple[str, int] = field(init=False)  # public_origin's (hostname, port), parsed once
 
     def __post_init__(self) -> None:
@@ -118,6 +121,9 @@ class Guard:
         if served is not None:
             origins = {served.public_origin}
         self.origins = {o.rstrip("/").lower() for o in origins}
+        self.cors = (
+            served.cors_origin.rstrip("/").lower() if served and served.cors_origin else None
+        )
         self.token = token.encode()
 
     def _local_refusal(self, headers: Headers) -> tuple[str, str] | None:
@@ -142,7 +148,7 @@ class Guard:
         if _netloc(headers.get("host", "")) != served.host:
             return "Host header is not this site's", "forbidden_host"
         origin = headers.get("origin")
-        if origin is not None and origin.rstrip("/").lower() not in self.origins:
+        if origin is not None and _norm(origin) not in self.origins and _norm(origin) != self.cors:
             return "cross-origin requests are not allowed", "forbidden_origin"
         return None
 
@@ -159,16 +165,57 @@ class Guard:
             await _reply(send, 403, *refusal)
             return
         origin = headers.get("origin")
+        if self.cors is not None and origin is not None and _norm(origin) == self.cors:
+            await self._cross_origin(scope, receive, send, headers)
+            return
         if scope["method"] in READ_METHODS:
             await self.app(scope, receive, send)
             return
-        if origin is None or origin.rstrip("/").lower() not in self.origins:
+        if origin is None or _norm(origin) not in self.origins:
             await _reply(send, 403, "a write must come from the viewer's page", "forbidden_origin")
             return
         token = headers.get(TOKEN_HEADER, "").encode()
         if not secrets.compare_digest(token, self.token):
             await _reply(send, 403, "a write needs this viewer's token", "missing_token")
             return
+        await self._bounded(scope, receive, send, headers)
+
+    async def _cross_origin(
+        self, scope: Scope, receive: Receive, send: Send, headers: Headers
+    ) -> None:
+        """The page's origin (§17.6), already through the proxy and Host checks: preflights are
+        answered here, everything else is the app's answer with the CORS headers added; a write
+        needs no page token, only the body bound."""
+        assert self.cors is not None
+        cors = [(b"access-control-allow-origin", self.cors.encode()), (b"vary", b"Origin")]
+        if scope["method"] == "OPTIONS" and "access-control-request-method" in headers:
+            await send(
+                {
+                    "type": "http.response.start",
+                    "status": 204,
+                    "headers": [
+                        *cors,
+                        (b"access-control-allow-methods", b"GET, POST"),
+                        (b"access-control-allow-headers", b"Authorization, Content-Type"),
+                        (b"access-control-max-age", b"600"),
+                    ],
+                }
+            )
+            await send({"type": "http.response.body", "body": b""})
+            return
+
+        async def with_cors(message: Message) -> None:
+            if message["type"] == "http.response.start":
+                message = {**message, "headers": [*message.get("headers", []), *cors]}
+            await send(message)
+
+        if scope["method"] in READ_METHODS:
+            await self.app(scope, receive, with_cors)
+            return
+        await self._bounded(scope, receive, with_cors, headers)
+
+    async def _bounded(self, scope: Scope, receive: Receive, send: Send, headers: Headers) -> None:
+        """A write's body, at most MAX_BODY bytes however it is declared, replayed to the app."""
         declared = headers.get("content-length")
         if declared is not None and declared.isdigit() and int(declared) > MAX_BODY:
             await _reply(send, 413, f"a request body is at most {MAX_BODY} bytes", "too_large")
@@ -178,6 +225,10 @@ class Guard:
             await _reply(send, 413, f"a request body is at most {MAX_BODY} bytes", "too_large")
             return
         await self.app(scope, _replay(body), send)
+
+
+def _norm(origin: str) -> str:
+    return origin.rstrip("/").lower()
 
 
 def _health_probe(scope: Scope, headers: Headers) -> bool:

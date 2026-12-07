@@ -37,7 +37,11 @@ def served_settings(config: DeployConfig, environ: Mapping[str, str]) -> Served:
     if config.mode != "served" or config.public_origin is None:
         raise SourceError('`liteprompt serve` needs a config with mode = "served"')
     try:
-        return Served(config.public_origin, environ.get(PROXY_SECRET_ENV, ""))
+        return Served(
+            config.public_origin,
+            environ.get(PROXY_SECRET_ENV, ""),
+            cors_origin=config.cors_origin,
+        )
     except ValueError:  # the secret's length: the origin was validated with the config
         raise SourceError(
             f"served mode needs {PROXY_SECRET_ENV} (at least {MIN_PROXY_SECRET} characters) in "

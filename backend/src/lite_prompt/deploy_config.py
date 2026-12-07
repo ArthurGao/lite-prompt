@@ -25,10 +25,11 @@ class RepoEntry(_Model):
 class DeployConfig(_Model):
     mode: Literal["local", "served"] = "local"
     public_origin: str | None = None  # what the browser sees; required to serve (§17.1)
+    cors_origin: str | None = None  # the page's origin when it runs elsewhere (Vercel, §17.6)
     refresh_minutes: int = Field(default=10, ge=1)
     repos: list[RepoEntry] = Field(min_length=1)
 
-    @field_validator("public_origin")
+    @field_validator("public_origin", "cors_origin")
     @classmethod
     def _origin(cls, value: str | None) -> str | None:
         if value is None:

@@ -197,3 +197,72 @@ def test_served_health_probe_cannot_write() -> None:
 def test_served_refuses_a_short_secret() -> None:
     with pytest.raises(ValueError, match="32"):
         Served(PUBLIC, "short")
+
+
+# --- split deployment (design §17.6): the page on another origin calls the API with basic auth
+
+PAGE = "https://lite-prompt.vercel.app"
+
+
+def split_client() -> TestClient:
+    routes = [Route("/x", echo, methods=["GET", "POST"])]
+    served = Served(PUBLIC, SECRET, cors_origin=PAGE)
+    return TestClient(
+        Guard(Starlette(routes=routes), origins=set(), token=TOKEN, served=served), base_url=PUBLIC
+    )
+
+
+PREFLIGHT = {
+    **PROXIED,
+    "origin": PAGE,
+    "access-control-request-method": "POST",
+    "access-control-request-headers": "authorization",
+}
+
+
+def test_preflight_from_the_page_origin() -> None:
+    r = split_client().options("/x", headers=PREFLIGHT)
+    assert r.status_code == 204
+    assert r.headers["access-control-allow-origin"] == PAGE
+    assert r.headers["access-control-allow-methods"] == "GET, POST"
+    assert r.headers["access-control-allow-headers"] == "Authorization, Content-Type"
+    assert r.headers["access-control-max-age"] == "600"
+    assert r.headers["vary"] == "Origin"
+    assert "access-control-allow-credentials" not in r.headers
+
+
+def test_reads_from_the_page_origin_carry_cors_headers() -> None:
+    r = split_client().get("/x", headers={**PROXIED, "origin": PAGE})
+    assert (r.status_code, r.text) == (200, "ok 0")
+    assert r.headers["access-control-allow-origin"] == PAGE
+    assert r.headers["vary"] == "Origin"
+
+
+def test_writes_from_the_page_origin_need_no_page_token() -> None:
+    r = split_client().post("/x", headers={**PROXIED, "origin": PAGE}, content=b"{}")
+    assert (r.status_code, r.text) == (200, "ok 2")
+    assert r.headers["access-control-allow-origin"] == PAGE
+
+
+def test_the_public_origin_still_needs_the_token() -> None:
+    r = split_client().post("/x", headers={**PROXIED, "origin": PUBLIC}, content=b"{}")
+    assert r.status_code == 403 and code(r) == "missing_token"
+    assert "access-control-allow-origin" not in r.headers
+
+
+def test_other_origins_get_no_cors() -> None:
+    client = split_client()
+    evil = "https://evil.example"
+    assert client.options("/x", headers={**PREFLIGHT, "origin": evil}).status_code == 403
+    r = client.get("/x", headers={**PROXIED, "origin": evil})
+    assert r.status_code == 403 and "access-control-allow-origin" not in r.headers
+
+
+def test_page_origin_still_needs_the_proxy() -> None:
+    unproxied = {k: v for k, v in PREFLIGHT.items() if k != "x-lite-prompt-proxy"}
+    assert split_client().options("/x", headers=unproxied).status_code == 403
+
+
+def test_without_cors_origin_no_preflight_is_granted() -> None:
+    r = served_client().options("/x", headers={**PREFLIGHT, "origin": PUBLIC})
+    assert "access-control-allow-origin" not in r.headers

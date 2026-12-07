@@ -5,6 +5,9 @@ mode = "served"
 # What the browser sees: the guard allows exactly this Host / Origin. Same host as DOMAIN in
 # .env (with the port when it is not 443).
 public_origin = "https://prompts.example.org"
+# Only when the page runs on another origin (Vercel, design §17.6): that exact origin gets CORS
+# and its writes need no page token. Leave it out when Caddy serves the page too.
+# cors_origin = "https://lite-prompt.vercel.app"
 # Minutes between timed fetches of every repo (refresh in the page also fetches, at most once a
 # minute per repo).
 refresh_minutes = 10

@@ -35,6 +35,7 @@ services:
       - "443:443/udp"
     environment:
       DOMAIN: ${DOMAIN:?set DOMAIN in .env}
+      CORS_ORIGIN: ${CORS_ORIGIN:-https://cors.invalid}
       BASIC_AUTH_USER: ${BASIC_AUTH_USER:?set BASIC_AUTH_USER in .env}
       BASIC_AUTH_HASH: ${BASIC_AUTH_HASH:?set BASIC_AUTH_HASH in .env}
       LITE_PROMPT_PROXY_SECRET: ${LITE_PROMPT_PROXY_SECRET:?set LITE_PROMPT_PROXY_SECRET in .env}
