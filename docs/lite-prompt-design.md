@@ -958,3 +958,55 @@ override both, so a repo can settle its own edge cases.
   `GIT_NO_LAZY_FETCH=1`) and fetches them in one request (`fetch --filter=blob:none --stdin origin`, the request git's
   lazy fetch makes per object); a failure is logged and git falls back to fetching one by one. Measured on
   `ArthurGao/lite-rag`: first listing 31 s → 1.5 s.
+
+## 19. Opening any public GitHub repo from the page (P8; owner decisions 2026-12-07)
+
+The owner's next step: on the live demo an interviewer types any **public** GitHub repo (`owner/repo` or its URL) and
+lite-prompt opens it — prompt files and prompts in code, versions, diffs — as it does for the configured repos. This
+reverses §2 / §17.1's "served mode shows exactly the configured repos". Local mode gets the same open box (a GitHub
+source or a local path, the user's own git credentials, no limits).
+
+### 19.1 API
+
+- `GET /api/info` → `{mode: "local" | "served", can_open: bool, open_kinds: ["github"] | ["github", "local"],
+  limits: {…} | null}`: what the home page offers.
+- `POST /api/repos` `{source, ref?}` → `RepoDetail` once the repo is ready (the clone runs inside the request; the
+  page says "Cloning owner/repo… up to 2 minutes"). Local mode: a local path or a GitHub source (§6). Served mode:
+  a GitHub source only, and only when the deploy config's `[open] enabled = true`; otherwise 405 as before.
+- `RepoSummary.pinned`: true for the configured repos (served) and the CLI's source (local); false for repos a
+  visitor opened. `GET /api/repos` lists the pinned ones, then the **10 most recently opened visitor repos**
+  (owner: everyone sees the recent list, and each repo is reachable by its own link).
+- Errors (fixed messages, §12): `repo_unavailable` 404 "not found, or private: only public repositories can be
+  opened here"; `repo_too_large` 413; `rate_limited` 429 (per IP) and `busy` 429 (another clone running);
+  `git_timeout` 504 (clone over the time limit); `open_disabled` 405.
+
+### 19.2 Served-mode rules (`[open]` in the deploy config; owner's "moderate" limits)
+
+| Rule | Default |
+| --- | --- |
+| `enabled` | false (the demo sets true) |
+| public repos only | visitor clones run **without** any GitHub token, so a private repo is simply not found |
+| `clone_timeout_s` | 120 (the clone is stopped and its directory removed) |
+| `max_clone_mb` | 300 (blobless clone measured after cloning; over it → removed, 413) |
+| `max_repos` | 20 visitor clones on disk; the least recently opened is removed (never a pinned one, never one in use) |
+| `opens_per_ip_per_hour` | 10 (the client address Caddy sets in `X-Forwarded-For`; only trusted behind the proxy secret) |
+| one clone at a time | a second open of another repo gets `busy`; of the same repo, waits for it |
+| `max_source_files` | 5 000 selected source files scanned per snapshot (any repo); over it, prompts in code are skipped and the list says so in `config_error` |
+
+- **No model review for visitor repos** (§18.3): the review pass and the timed refresh cover pinned repos only; a
+  visitor repo's uncertain candidates stay "uncertain". The owner's subscription is never spent on a visitor's repo.
+- A visitor repo is fetched when opened again after 10 minutes (§6), never by the timed refresh.
+- The visitor list (source, ref, last opened) is kept in the cache (`visitors.json`) so a restart keeps it; clones
+  missing on disk are dropped from it.
+
+### 19.3 Page
+
+The home page: an open box ("owner/repo or a GitHub URL"; local mode adds "or a local path"), the state of an open
+in progress, its error as text; below it the pinned repos and, in served mode, "Recently opened". Opening navigates
+to the repo page. The repo page is unchanged.
+
+### 19.4 Stage
+
+| Stage | Scope | Acceptance |
+| --- | --- | --- |
+| **P8** | `GET /api/info`, `POST /api/repos` (both modes), `pinned`, `[open]` limits, visitor list and eviction, scan cap, no review / refresh for visitor repos; home page open box and lists | clone tests against local bare repos (`LITE_PROMPT_GITHUB_BASE`): public open works, a "private" (credentials required) repo → 404 with no token in the request, size cap → 413 and directory removed, timeout → 504 and removed, eviction keeps pinned and in-use repos, per-IP limit 429 then allowed after an hour (clock injected), busy 429, visitor repos absent from the review pass and the timed refresh; `X-Forwarded-For` ignored without the proxy secret; e2e: open from the home page, land on the repo, see it in "Recently opened" |

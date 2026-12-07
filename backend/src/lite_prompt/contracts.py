@@ -2,7 +2,7 @@
 
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 
 
 class _Model(BaseModel):
@@ -22,10 +22,36 @@ class RepoSummary(_Model):
     ref: str
     sha: str
     branch: str | None
+    # the configured repos (served) and the CLI's source (local); False: a repo a visitor opened
+    # from the page (design §19.1), listed under "Recently opened"
+    pinned: bool = True
 
 
 class RepoDetail(RepoSummary):
     """One repo in full. Grows from P1: the config in effect, worktree mode (design §12)."""
+
+
+class OpenLimits(_Model):
+    """Served mode's limits on repos a visitor opens (design §19.2), shown on the home page."""
+
+    clone_timeout_s: int
+    max_clone_mb: int
+    max_repos: int
+    opens_per_ip_per_hour: int
+
+
+class AppInfo(_Model):
+    """What the home page may offer (design §19.1)."""
+
+    mode: Literal["local", "served"]
+    can_open: bool  # POST /api/repos is allowed
+    open_kinds: list[Literal["github", "local"]]  # what the open box accepts
+    limits: OpenLimits | None  # served mode with opening enabled
+
+
+class OpenRequest(_Model):
+    source: str = Field(min_length=1, max_length=300)  # owner/repo, a GitHub URL, or a local path
+    ref: str | None = Field(default=None, min_length=1, max_length=200)
 
 
 class ErrorInfo(_Model):

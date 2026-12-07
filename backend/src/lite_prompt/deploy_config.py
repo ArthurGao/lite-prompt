@@ -24,6 +24,17 @@ class RepoEntry(_Model):
     ref: str | None = None  # a branch or tag; default: the remote's default branch
 
 
+class OpenConfig(_Model):
+    """`[open]`: whether visitors may open any public GitHub repo, and the limits (design §19.2;
+    the owner's "moderate" values are the defaults)."""
+
+    enabled: bool = False
+    clone_timeout_s: int = Field(default=120, ge=10, le=600)
+    max_clone_mb: int = Field(default=300, ge=1, le=10_000)
+    max_repos: int = Field(default=20, ge=1, le=500)
+    opens_per_ip_per_hour: int = Field(default=10, ge=1, le=1000)
+
+
 class ReviewConfig(_Model):
     """`[review]`: the model that reviews uncertain prompts in code (design §18.3). `models` is a
     lite-model `ModelsConfig` (backend, model, backends, roles, ...); keys come from the
@@ -55,6 +66,7 @@ class DeployConfig(_Model):
     refresh_minutes: int = Field(default=10, ge=1)
     repos: list[RepoEntry] = Field(min_length=1)
     review: ReviewConfig | None = None  # none: no model review, no lite-model client
+    open: OpenConfig = OpenConfig()  # visitors opening public GitHub repos (design §19)
 
     @field_validator("public_origin", "cors_origin")
     @classmethod

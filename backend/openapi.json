@@ -1,6 +1,53 @@
 {
   "components": {
     "schemas": {
+      "AppInfo": {
+        "additionalProperties": false,
+        "description": "What the home page may offer (design §19.1).",
+        "properties": {
+          "can_open": {
+            "title": "Can Open",
+            "type": "boolean"
+          },
+          "limits": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/OpenLimits"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "mode": {
+            "enum": [
+              "local",
+              "served"
+            ],
+            "title": "Mode",
+            "type": "string"
+          },
+          "open_kinds": {
+            "items": {
+              "enum": [
+                "github",
+                "local"
+              ],
+              "type": "string"
+            },
+            "title": "Open Kinds",
+            "type": "array"
+          }
+        },
+        "required": [
+          "mode",
+          "can_open",
+          "open_kinds",
+          "limits"
+        ],
+        "title": "AppInfo",
+        "type": "object"
+      },
       "CategoryDiff": {
         "additionalProperties": false,
         "properties": {
@@ -412,6 +459,65 @@
         "title": "Mark",
         "type": "object"
       },
+      "OpenLimits": {
+        "additionalProperties": false,
+        "description": "Served mode's limits on repos a visitor opens (design §19.2), shown on the home page.",
+        "properties": {
+          "clone_timeout_s": {
+            "title": "Clone Timeout S",
+            "type": "integer"
+          },
+          "max_clone_mb": {
+            "title": "Max Clone Mb",
+            "type": "integer"
+          },
+          "max_repos": {
+            "title": "Max Repos",
+            "type": "integer"
+          },
+          "opens_per_ip_per_hour": {
+            "title": "Opens Per Ip Per Hour",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "clone_timeout_s",
+          "max_clone_mb",
+          "max_repos",
+          "opens_per_ip_per_hour"
+        ],
+        "title": "OpenLimits",
+        "type": "object"
+      },
+      "OpenRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "ref": {
+            "anyOf": [
+              {
+                "maxLength": 200,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ref"
+          },
+          "source": {
+            "maxLength": 300,
+            "minLength": 1,
+            "title": "Source",
+            "type": "string"
+          }
+        },
+        "required": [
+          "source"
+        ],
+        "title": "OpenRequest",
+        "type": "object"
+      },
       "ParseError": {
         "additionalProperties": false,
         "properties": {
@@ -640,6 +746,11 @@
             "title": "Name",
             "type": "string"
           },
+          "pinned": {
+            "default": true,
+            "title": "Pinned",
+            "type": "boolean"
+          },
           "ref": {
             "title": "Ref",
             "type": "string"
@@ -694,6 +805,11 @@
           "name": {
             "title": "Name",
             "type": "string"
+          },
+          "pinned": {
+            "default": true,
+            "title": "Pinned",
+            "type": "boolean"
           },
           "ref": {
             "title": "Ref",
@@ -1138,6 +1254,45 @@
         "summary": "Health"
       }
     },
+    "/api/info": {
+      "get": {
+        "description": "What the home page may offer (design §19.1).",
+        "operationId": "getInfo",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AppInfo"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Bad input, unknown resource, unreadable"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "git failed, timed out or unreachable"
+          }
+        },
+        "summary": "Getinfo"
+      }
+    },
     "/api/repos": {
       "get": {
         "operationId": "listRepos",
@@ -1178,6 +1333,53 @@
           }
         },
         "summary": "Listrepos"
+      },
+      "post": {
+        "description": "Open a repo (design §6, §19.1); it is ready when this returns.",
+        "operationId": "openRepo",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/OpenRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RepoDetail"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Bad input, unknown resource, unreadable"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "git failed, timed out or unreachable"
+          }
+        },
+        "summary": "Openrepo"
       }
     },
     "/api/repos/{repo_id}": {

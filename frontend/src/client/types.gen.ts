@@ -5,6 +5,27 @@ export type ClientOptions = {
 };
 
 /**
+ * AppInfo
+ *
+ * What the home page may offer (design §19.1).
+ */
+export type AppInfo = {
+    /**
+     * Can Open
+     */
+    can_open: boolean;
+    limits: OpenLimits | null;
+    /**
+     * Mode
+     */
+    mode: 'local' | 'served';
+    /**
+     * Open Kinds
+     */
+    open_kinds: Array<'github' | 'local'>;
+};
+
+/**
  * CategoryDiff
  */
 export type CategoryDiff = {
@@ -242,6 +263,44 @@ export type Mark = {
 };
 
 /**
+ * OpenLimits
+ *
+ * Served mode's limits on repos a visitor opens (design §19.2), shown on the home page.
+ */
+export type OpenLimits = {
+    /**
+     * Clone Timeout S
+     */
+    clone_timeout_s: number;
+    /**
+     * Max Clone Mb
+     */
+    max_clone_mb: number;
+    /**
+     * Max Repos
+     */
+    max_repos: number;
+    /**
+     * Opens Per Ip Per Hour
+     */
+    opens_per_ip_per_hour: number;
+};
+
+/**
+ * OpenRequest
+ */
+export type OpenRequest = {
+    /**
+     * Ref
+     */
+    ref?: string | null;
+    /**
+     * Source
+     */
+    source: string;
+};
+
+/**
  * ParseError
  */
 export type ParseError = {
@@ -354,6 +413,10 @@ export type RepoDetail = {
      */
     name: string;
     /**
+     * Pinned
+     */
+    pinned?: boolean;
+    /**
      * Ref
      */
     ref: string;
@@ -387,6 +450,10 @@ export type RepoSummary = {
      * Name
      */
     name: string;
+    /**
+     * Pinned
+     */
+    pinned?: boolean;
     /**
      * Ref
      */
@@ -612,6 +679,35 @@ export type HealthResponses = {
 
 export type HealthResponse = HealthResponses[keyof HealthResponses];
 
+export type GetInfoData = {
+    body?: never;
+    path?: never;
+    query?: never;
+    url: '/api/info';
+};
+
+export type GetInfoErrors = {
+    /**
+     * Bad input, unknown resource, unreadable
+     */
+    '4XX': ErrorBody;
+    /**
+     * git failed, timed out or unreachable
+     */
+    '5XX': ErrorBody;
+};
+
+export type GetInfoError = GetInfoErrors[keyof GetInfoErrors];
+
+export type GetInfoResponses = {
+    /**
+     * Successful Response
+     */
+    200: AppInfo;
+};
+
+export type GetInfoResponse = GetInfoResponses[keyof GetInfoResponses];
+
 export type ListReposData = {
     body?: never;
     path?: never;
@@ -642,6 +738,35 @@ export type ListReposResponses = {
 };
 
 export type ListReposResponse = ListReposResponses[keyof ListReposResponses];
+
+export type OpenRepoData = {
+    body: OpenRequest;
+    path?: never;
+    query?: never;
+    url: '/api/repos';
+};
+
+export type OpenRepoErrors = {
+    /**
+     * Bad input, unknown resource, unreadable
+     */
+    '4XX': ErrorBody;
+    /**
+     * git failed, timed out or unreachable
+     */
+    '5XX': ErrorBody;
+};
+
+export type OpenRepoError = OpenRepoErrors[keyof OpenRepoErrors];
+
+export type OpenRepoResponses = {
+    /**
+     * Successful Response
+     */
+    200: RepoDetail;
+};
+
+export type OpenRepoResponse = OpenRepoResponses[keyof OpenRepoResponses];
 
 export type GetRepoData = {
     body?: never;

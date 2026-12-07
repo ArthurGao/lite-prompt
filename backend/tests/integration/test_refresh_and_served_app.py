@@ -122,3 +122,37 @@ def test_served_refresh(built: tuple[RepoBuilder, str]) -> None:
     headers = {**PROXIED, "origin": PUBLIC, "x-lite-prompt-token": "tok"}
     r = served_client(repos).post(f"/api/repos/{repo_id}/refresh", headers=headers)
     assert r.status_code == 200 and r.json()["sha"] == sha
+
+
+def test_local_info_offers_github_and_local_paths() -> None:
+    r = client_for(Repos()).get("/api/info")
+    assert r.json() == {
+        "mode": "local",
+        "can_open": True,
+        "open_kinds": ["github", "local"],
+        "limits": None,
+    }
+
+
+def test_served_info_without_open_offers_nothing() -> None:
+    r = served_client(Repos()).get("/api/info", headers=PROXIED)
+    assert (r.json()["mode"], r.json()["can_open"]) == ("served", False)
+
+
+def test_local_mode_opens_a_path_from_the_page(built: tuple[RepoBuilder, str]) -> None:
+    """Design §6 / §19.1: the home page's open box; the repo is ready when the call returns."""
+    builder, sha = built
+    repos = Repos()
+    client = client_for(repos)
+    r = client.post("/api/repos", headers=WRITE, json={"source": str(builder.root)})
+    assert r.status_code == 200, r.text
+    assert (r.json()["kind"], r.json()["sha"], r.json()["pinned"]) == ("local", sha, True)
+    assert [s["repo_id"] for s in client.get("/api/repos").json()] == [r.json()["repo_id"]]
+
+
+def test_opening_needs_the_token(built: tuple[RepoBuilder, str]) -> None:
+    builder, _ = built
+    r = client_for(Repos()).post(
+        "/api/repos", headers={"origin": BASE}, json={"source": str(builder.root)}
+    )
+    assert r.status_code == 403

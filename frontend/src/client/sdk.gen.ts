@@ -2,7 +2,7 @@
 
 import type { Client, ClientMeta, Options as Options2, RequestResult, TDataShape } from './client';
 import { client } from './client.gen';
-import type { GetContentData, GetContentErrors, GetContentResponses, GetDiffData, GetDiffErrors, GetDiffResponses, GetRepoData, GetRepoErrors, GetRepoResponses, HealthData, HealthErrors, HealthResponses, ListPromptsData, ListPromptsErrors, ListPromptsResponses, ListReposData, ListReposErrors, ListReposResponses, ListVersionsData, ListVersionsErrors, ListVersionsResponses, RefreshRepoData, RefreshRepoErrors, RefreshRepoResponses } from './types.gen';
+import type { GetContentData, GetContentErrors, GetContentResponses, GetDiffData, GetDiffErrors, GetDiffResponses, GetInfoData, GetInfoErrors, GetInfoResponses, GetRepoData, GetRepoErrors, GetRepoResponses, HealthData, HealthErrors, HealthResponses, ListPromptsData, ListPromptsErrors, ListPromptsResponses, ListReposData, ListReposErrors, ListReposResponses, ListVersionsData, ListVersionsErrors, ListVersionsResponses, OpenRepoData, OpenRepoErrors, OpenRepoResponses, RefreshRepoData, RefreshRepoErrors, RefreshRepoResponses } from './types.gen';
 
 export type Options<TData extends TDataShape = TDataShape, ThrowOnError extends boolean = boolean, TResponse = unknown> = Options2<TData, ThrowOnError, TResponse> & {
     /**
@@ -24,9 +24,30 @@ export type Options<TData extends TDataShape = TDataShape, ThrowOnError extends 
 export const health = <ThrowOnError extends boolean = false>(options?: Options<HealthData, ThrowOnError>): RequestResult<HealthResponses, HealthErrors, ThrowOnError> => (options?.client ?? client).get<HealthResponses, HealthErrors, ThrowOnError>({ url: '/api/health', ...options });
 
 /**
+ * Getinfo
+ *
+ * What the home page may offer (design §19.1).
+ */
+export const getInfo = <ThrowOnError extends boolean = false>(options?: Options<GetInfoData, ThrowOnError>): RequestResult<GetInfoResponses, GetInfoErrors, ThrowOnError> => (options?.client ?? client).get<GetInfoResponses, GetInfoErrors, ThrowOnError>({ url: '/api/info', ...options });
+
+/**
  * Listrepos
  */
 export const listRepos = <ThrowOnError extends boolean = false>(options?: Options<ListReposData, ThrowOnError>): RequestResult<ListReposResponses, ListReposErrors, ThrowOnError> => (options?.client ?? client).get<ListReposResponses, ListReposErrors, ThrowOnError>({ url: '/api/repos', ...options });
+
+/**
+ * Openrepo
+ *
+ * Open a repo (design §6, §19.1); it is ready when this returns.
+ */
+export const openRepo = <ThrowOnError extends boolean = false>(options: Options<OpenRepoData, ThrowOnError>): RequestResult<OpenRepoResponses, OpenRepoErrors, ThrowOnError> => (options.client ?? client).post<OpenRepoResponses, OpenRepoErrors, ThrowOnError>({
+    url: '/api/repos',
+    ...options,
+    headers: {
+        'Content-Type': 'application/json',
+        ...options.headers
+    }
+});
 
 /**
  * Getrepo

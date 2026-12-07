@@ -11,17 +11,19 @@ from fastapi.staticfiles import StaticFiles
 from lite_prompt import __version__, tokens
 from lite_prompt.code.identity import Scanner
 from lite_prompt.contracts import (
+    AppInfo,
     Content,
     Diff,
     ErrorBody,
     Health,
+    OpenRequest,
     PromptList,
     RepoDetail,
     RepoSummary,
     Side,
     VersionList,
 )
-from lite_prompt.errors import LitePromptError, validation_problems
+from lite_prompt.errors import LitePromptError, OpenDisabled, validation_problems
 from lite_prompt.history import History
 from lite_prompt.review import Reviewer
 from lite_prompt.server.guard import Guard, Served, error_body
@@ -83,6 +85,20 @@ def create_app(
     @app.get("/api/health", response_model=Health)
     def health() -> Health:
         return Health(status="ok", version=__version__)
+
+    @app.get("/api/info", response_model=AppInfo)
+    def getInfo() -> AppInfo:
+        """What the home page may offer (design §19.1)."""
+        if served is None:
+            return AppInfo(mode="local", can_open=True, open_kinds=["github", "local"], limits=None)
+        return AppInfo(mode="served", can_open=False, open_kinds=["github"], limits=None)
+
+    @app.post("/api/repos", response_model=RepoDetail)
+    def openRepo(body: OpenRequest) -> RepoDetail:
+        """Open a repo (design §6, §19.1); it is ready when this returns."""
+        if served is not None:
+            raise OpenDisabled("this viewer shows only its configured repositories")
+        return repos.open_source(body.source, body.ref)
 
     @app.get("/api/repos", response_model=list[RepoSummary])
     def listRepos() -> list[RepoSummary]:  # the operationId the client uses

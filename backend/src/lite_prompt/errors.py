@@ -84,6 +84,41 @@ class TooLarge(LitePromptError):
     code = "too_large"
 
 
+class RepoUnavailable(LitePromptError):
+    """A GitHub repo that does not exist or is private, when opened without credentials (§19)."""
+
+    status = 404
+    code = "repo_unavailable"
+
+
+class RepoTooLarge(LitePromptError):
+    """A visitor's clone over `[open] max_clone_mb` (design §19.2); its directory is removed."""
+
+    status = 413
+    code = "repo_too_large"
+
+
+class RateLimited(LitePromptError):
+    """Too many opens from one client address in the last hour (design §19.2)."""
+
+    status = 429
+    code = "rate_limited"
+
+
+class Busy(LitePromptError):
+    """Another visitor's clone is running; one runs at a time (design §19.2)."""
+
+    status = 429
+    code = "busy"
+
+
+class OpenDisabled(LitePromptError):
+    """Served mode without `[open] enabled`: only the configured repos (design §17.1, §19)."""
+
+    status = 405
+    code = "open_disabled"
+
+
 def validation_problems(errors: Iterable[Mapping[str, Any]], root: str, *, skip: int = 0) -> str:
     """pydantic / FastAPI validation errors as one line, `location: message; …`, never echoing
     the offending value. `skip` drops leading location parts (FastAPI's "query")."""

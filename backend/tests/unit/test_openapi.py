@@ -26,7 +26,9 @@ def test_operation_ids() -> None:
     ids = {op["operationId"] for path in spec["paths"].values() for op in path.values()}
     assert ids == {
         "health",
+        "getInfo",  # P8 (design §19.1)
         "listRepos",
+        "openRepo",  # P8
         "getRepo",
         "refreshRepo",
         "listPrompts",
