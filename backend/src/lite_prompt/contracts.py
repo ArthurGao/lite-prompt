@@ -52,7 +52,17 @@ class TokenCount(_Model):
 
 
 class PromptSummary(_Model):
-    path: str
+    path: str  # the file the prompt lives in
+    id: str  # what the history routes take as `path`: a prompt file's path, or path#symbol in code
+    kind: Literal["file", "code"] = "file"
+    # code prompts only (design §18): where the string is and how it was recognised
+    language: Literal["csharp", "python", "typescript", "javascript"] | None = None
+    symbol: str | None = None  # e.g. "PPMai.Service.DraftService.BuildPrompt.systemPrompt"
+    line: int | None = None  # 1-based first line of the string at the snapshot
+    confidence: float | None = None  # the static score, 0-1
+    # how it became a prompt: static score, model review, the repo's config, or not decided yet
+    detected_by: Literal["static", "model", "config", "uncertain"] | None = None
+    reasons: list[str] = []  # the signals behind the score / the review, shown in the page
     versions: int
     last_change: str  # ISO 8601 author date of the newest version
     latest_mark: str | None  # newest release tag containing a version, if any (P2)
@@ -89,7 +99,8 @@ class Version(_Model):
 
 class VersionList(_Model):
     at: str
-    path: str
+    path: str  # the file, at the snapshot
+    id: str  # the prompt (= path for a prompt file)
     versions: list[Version]  # newest first; WORKTREE first when present
     history_start: Literal["root", "added"]  # "added": history starts at an addition (§8.1)
 
@@ -110,6 +121,15 @@ class Variables(_Model):
     parse_error: ParseError | None  # set when the template did not parse; lists are then empty
 
 
+class CodeContext(_Model):
+    """The code around a prompt found in a source file (design §18.5), at that version."""
+
+    first_line: int  # 1-based line of `lines[0]`
+    lines: list[str]
+    string_first: int  # the string's own lines, 1-based, within the file
+    string_last: int
+
+
 class Content(_Model):
     at: str
     path: str
@@ -118,6 +138,7 @@ class Content(_Model):
     blob: str | None
     tokens: TokenCount
     variables: Variables | None  # None for files that are not templates
+    code_context: CodeContext | None = None  # code prompts: the lines around the string
 
 
 class Side(_Model):

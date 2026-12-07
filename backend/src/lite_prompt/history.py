@@ -322,6 +322,7 @@ class History:
             prompts=[
                 PromptSummary(
                     path=h.path,
+                    id=h.path,
                     versions=len(h.versions),
                     last_change=h.versions[0].date if h.versions else "",
                     latest_mark=h.latest_mark,
@@ -372,7 +373,11 @@ class History:
             for i, v in enumerate(history.versions)
         )
         return VersionList(
-            at=snapshot.sha, path=path, versions=rows, history_start=history.history_start
+            at=snapshot.sha,
+            path=path,
+            id=path,
+            versions=rows,
+            history_start=history.history_start,
         )
 
     def content(self, snapshot: Snapshot, path: str, rev: str) -> Content:

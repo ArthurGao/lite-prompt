@@ -276,3 +276,17 @@ def test_diff_refuses_like_content(tmp_path: Path) -> None:
         400,
         "bad_request",
     )
+
+
+def test_file_prompts_carry_their_identity(scenario: Scenario) -> None:
+    """Contracts for P7 (design §18.5): a prompt file's id is its path, kind "file", and the
+    code-only fields stay empty; the versions list names the id it answers for."""
+    api = open_api(scenario.root)
+    at = api.sha()
+    answer = api.get("prompts", at=at)["prompts"][0]
+    assert (answer["id"], answer["kind"]) == ("prompts/answer.j2", "file")
+    assert (answer["language"], answer["symbol"], answer["line"]) == (None, None, None)
+    assert (answer["confidence"], answer["detected_by"], answer["reasons"]) == (None, None, [])
+    assert api.get("versions", at=at, path="prompts/answer.j2")["id"] == "prompts/answer.j2"
+    content = api.get("content", at=at, path="prompts/answer.j2", rev=scenario.shas["evil"])
+    assert content["code_context"] is None

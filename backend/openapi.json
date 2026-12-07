@@ -34,6 +34,39 @@
         "title": "CategoryDiff",
         "type": "object"
       },
+      "CodeContext": {
+        "additionalProperties": false,
+        "description": "The code around a prompt found in a source file (design §18.5), at that version.",
+        "properties": {
+          "first_line": {
+            "title": "First Line",
+            "type": "integer"
+          },
+          "lines": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Lines",
+            "type": "array"
+          },
+          "string_first": {
+            "title": "String First",
+            "type": "integer"
+          },
+          "string_last": {
+            "title": "String Last",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "first_line",
+          "lines",
+          "string_first",
+          "string_last"
+        ],
+        "title": "CodeContext",
+        "type": "object"
+      },
       "Content": {
         "additionalProperties": false,
         "properties": {
@@ -51,6 +84,16 @@
               }
             ],
             "title": "Blob"
+          },
+          "code_context": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CodeContext"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "path": {
             "title": "Path",
@@ -438,6 +481,64 @@
       "PromptSummary": {
         "additionalProperties": false,
         "properties": {
+          "confidence": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Confidence"
+          },
+          "detected_by": {
+            "anyOf": [
+              {
+                "enum": [
+                  "static",
+                  "model",
+                  "config",
+                  "uncertain"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Detected By"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "kind": {
+            "default": "file",
+            "enum": [
+              "file",
+              "code"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "language": {
+            "anyOf": [
+              {
+                "enum": [
+                  "csharp",
+                  "python",
+                  "typescript",
+                  "javascript"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Language"
+          },
           "last_change": {
             "title": "Last Change",
             "type": "string"
@@ -453,6 +554,17 @@
             ],
             "title": "Latest Mark"
           },
+          "line": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Line"
+          },
           "modified": {
             "title": "Modified",
             "type": "boolean"
@@ -461,6 +573,25 @@
             "title": "Path",
             "type": "string"
           },
+          "reasons": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "title": "Reasons",
+            "type": "array"
+          },
+          "symbol": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Symbol"
+          },
           "versions": {
             "title": "Versions",
             "type": "integer"
@@ -468,6 +599,7 @@
         },
         "required": [
           "path",
+          "id",
           "versions",
           "last_change",
           "latest_mark",
@@ -924,6 +1056,10 @@
             "title": "History Start",
             "type": "string"
           },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
           "path": {
             "title": "Path",
             "type": "string"
@@ -939,6 +1075,7 @@
         "required": [
           "at",
           "path",
+          "id",
           "versions",
           "history_start"
         ],

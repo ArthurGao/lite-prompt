@@ -36,6 +36,7 @@ export const prompts: PromptList = {
   prompts: [
     {
       path: PATH,
+      id: PATH,
       versions: 3,
       last_change: '2026-12-05T10:00:00Z',
       latest_mark: 'v0.8.0',
@@ -43,6 +44,7 @@ export const prompts: PromptList = {
     },
     {
       path: OTHER_PATH,
+      id: OTHER_PATH,
       versions: 1,
       last_change: '2026-11-01T10:00:00Z',
       latest_mark: null,
@@ -85,6 +87,7 @@ export const worktree: Version = {
 export const versions: VersionList = {
   at: SHA_NOW,
   path: PATH,
+  id: PATH,
   history_start: 'added',
   versions: [
     worktree,
@@ -97,6 +100,7 @@ export const versions: VersionList = {
 export const otherVersions: VersionList = {
   at: SHA_NOW,
   path: OTHER_PATH,
+  id: OTHER_PATH,
   history_start: 'root',
   versions: [{ ...commit(OTHER_V1, 1, 'feat(route): add'), path: OTHER_PATH }],
 }

@@ -23,6 +23,30 @@ export type CategoryDiff = {
 };
 
 /**
+ * CodeContext
+ *
+ * The code around a prompt found in a source file (design §18.5), at that version.
+ */
+export type CodeContext = {
+    /**
+     * First Line
+     */
+    first_line: number;
+    /**
+     * Lines
+     */
+    lines: Array<string>;
+    /**
+     * String First
+     */
+    string_first: number;
+    /**
+     * String Last
+     */
+    string_last: number;
+};
+
+/**
  * Content
  */
 export type Content = {
@@ -34,6 +58,7 @@ export type Content = {
      * Blob
      */
     blob: string | null;
+    code_context?: CodeContext | null;
     /**
      * Path
      */
@@ -253,6 +278,26 @@ export type PromptList = {
  */
 export type PromptSummary = {
     /**
+     * Confidence
+     */
+    confidence?: number | null;
+    /**
+     * Detected By
+     */
+    detected_by?: 'static' | 'model' | 'config' | 'uncertain' | null;
+    /**
+     * Id
+     */
+    id: string;
+    /**
+     * Kind
+     */
+    kind?: 'file' | 'code';
+    /**
+     * Language
+     */
+    language?: 'csharp' | 'python' | 'typescript' | 'javascript' | null;
+    /**
      * Last Change
      */
     last_change: string;
@@ -261,6 +306,10 @@ export type PromptSummary = {
      */
     latest_mark: string | null;
     /**
+     * Line
+     */
+    line?: number | null;
+    /**
      * Modified
      */
     modified: boolean;
@@ -268,6 +317,14 @@ export type PromptSummary = {
      * Path
      */
     path: string;
+    /**
+     * Reasons
+     */
+    reasons?: Array<string>;
+    /**
+     * Symbol
+     */
+    symbol?: string | null;
     /**
      * Versions
      */
@@ -504,6 +561,10 @@ export type VersionList = {
      * History Start
      */
     history_start: 'root' | 'added';
+    /**
+     * Id
+     */
+    id: string;
     /**
      * Path
      */
