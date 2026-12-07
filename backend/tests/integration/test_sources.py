@@ -98,3 +98,40 @@ def test_id_collision_refused(
     with pytest.raises(SourceError, match="collision"):
         repos.open_local(other.root)
     assert len(repos.list()) == 1
+
+
+def test_snapshots_are_the_shas_this_process_resolved(built: tuple[RepoBuilder, str]) -> None:
+    builder, first = built
+    repos = Repos()
+    repo_id = repos.open_local(builder.root).repo_id
+    builder.write("prompts/a.j2", "Hi {{ name }}\n")
+    second = builder.commit("second")
+    with pytest.raises(NotFound):  # committed, but not resolved by this process yet
+        repos.snapshot(repo_id, second)
+    assert repos.get(repo_id).sha == second
+    old, new = repos.snapshot(repo_id, first), repos.snapshot(repo_id, second)
+    assert (old.sha, new.sha) == (first, second)
+    assert old.root == builder.root.resolve()
+    assert old.worktree  # a local source has a working copy
+    for bad in ("HEAD", "main", first[:12], first.upper(), "--all"):
+        with pytest.raises(NotFound):
+            repos.snapshot(repo_id, bad)
+    with pytest.raises(NotFound):
+        repos.snapshot("0000000000000000", first)
+
+
+def test_snapshots_are_bounded(
+    built: tuple[RepoBuilder, str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    builder, first = built
+    monkeypatch.setattr(sources, "MAX_SNAPSHOTS", 2)
+    repos = Repos()
+    repo_id = repos.open_local(builder.root).repo_id
+    later = []
+    for i in range(2):
+        builder.write("prompts/a.j2", f"v{i}\n")
+        later.append(builder.commit(f"c{i}"))
+        repos.get(repo_id)
+    with pytest.raises(NotFound):  # the oldest of three fell out
+        repos.snapshot(repo_id, first)
+    assert [repos.snapshot(repo_id, s).sha for s in later] == later

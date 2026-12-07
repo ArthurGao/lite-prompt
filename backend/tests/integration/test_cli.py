@@ -123,3 +123,14 @@ def test_git_failure_message_matches_the_api(
     result = runner.invoke(app, ["view", str(repo), "--check", "--static", str(static)])
     assert result.exit_code == 2
     assert "fatal: unable to access 'https://***@github.com/x/y.git/'" in result.output
+
+
+def test_rule_overrides_from_the_command_line() -> None:
+    from lite_prompt.cli import rule_overrides
+
+    assert rule_overrides(None, None, None) == {}
+    assert rule_overrides(["a/**", "b/**"], None, "rel-*") == {
+        "include": ["a/**", "b/**"],
+        "tag_pattern": "rel-*",
+    }
+    assert rule_overrides(None, ["x/**"], None) == {"exclude": ["x/**"]}

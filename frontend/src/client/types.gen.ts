@@ -138,13 +138,24 @@ export type DiffSummary = {
 };
 
 /**
- * HTTPValidationError
+ * ErrorBody
  */
-export type HttpValidationError = {
+export type ErrorBody = {
+    error: ErrorInfo;
+};
+
+/**
+ * ErrorInfo
+ */
+export type ErrorInfo = {
     /**
-     * Detail
+     * Code
      */
-    detail?: Array<ValidationError>;
+    code: string;
+    /**
+     * Message
+     */
+    message: string;
 };
 
 /**
@@ -276,7 +287,7 @@ export type RepoDetail = {
     /**
      * Kind
      */
-    kind: 'local';
+    kind: 'local' | 'github';
     /**
      * Name
      */
@@ -310,7 +321,7 @@ export type RepoSummary = {
     /**
      * Kind
      */
-    kind: 'local';
+    kind: 'local' | 'github';
     /**
      * Name
      */
@@ -391,34 +402,6 @@ export type TokenCount = {
 export type TokenDelta = {
     left: TokenCount;
     right: TokenCount;
-};
-
-/**
- * ValidationError
- */
-export type ValidationError = {
-    /**
-     * Context
-     */
-    ctx?: {
-        [key: string]: unknown;
-    };
-    /**
-     * Input
-     */
-    input?: unknown;
-    /**
-     * Location
-     */
-    loc: Array<string | number>;
-    /**
-     * Message
-     */
-    msg: string;
-    /**
-     * Error Type
-     */
-    type: string;
 };
 
 /**
@@ -538,6 +521,19 @@ export type HealthData = {
     url: '/api/health';
 };
 
+export type HealthErrors = {
+    /**
+     * Bad input, unknown resource, unreadable
+     */
+    '4XX': ErrorBody;
+    /**
+     * git failed, timed out or unreachable
+     */
+    '5XX': ErrorBody;
+};
+
+export type HealthError = HealthErrors[keyof HealthErrors];
+
 export type HealthResponses = {
     /**
      * Successful Response
@@ -553,6 +549,19 @@ export type ListReposData = {
     query?: never;
     url: '/api/repos';
 };
+
+export type ListReposErrors = {
+    /**
+     * Bad input, unknown resource, unreadable
+     */
+    '4XX': ErrorBody;
+    /**
+     * git failed, timed out or unreachable
+     */
+    '5XX': ErrorBody;
+};
+
+export type ListReposError = ListReposErrors[keyof ListReposErrors];
 
 export type ListReposResponses = {
     /**
@@ -579,9 +588,13 @@ export type GetRepoData = {
 
 export type GetRepoErrors = {
     /**
-     * Validation Error
+     * Bad input, unknown resource, unreadable
      */
-    422: HttpValidationError;
+    '4XX': ErrorBody;
+    /**
+     * git failed, timed out or unreachable
+     */
+    '5XX': ErrorBody;
 };
 
 export type GetRepoError = GetRepoErrors[keyof GetRepoErrors];
@@ -622,9 +635,13 @@ export type GetContentData = {
 
 export type GetContentErrors = {
     /**
-     * Validation Error
+     * Bad input, unknown resource, unreadable
      */
-    422: HttpValidationError;
+    '4XX': ErrorBody;
+    /**
+     * git failed, timed out or unreachable
+     */
+    '5XX': ErrorBody;
 };
 
 export type GetContentError = GetContentErrors[keyof GetContentErrors];
@@ -677,9 +694,13 @@ export type GetDiffData = {
 
 export type GetDiffErrors = {
     /**
-     * Validation Error
+     * Bad input, unknown resource, unreadable
      */
-    422: HttpValidationError;
+    '4XX': ErrorBody;
+    /**
+     * git failed, timed out or unreachable
+     */
+    '5XX': ErrorBody;
 };
 
 export type GetDiffError = GetDiffErrors[keyof GetDiffErrors];
@@ -712,9 +733,13 @@ export type ListPromptsData = {
 
 export type ListPromptsErrors = {
     /**
-     * Validation Error
+     * Bad input, unknown resource, unreadable
      */
-    422: HttpValidationError;
+    '4XX': ErrorBody;
+    /**
+     * git failed, timed out or unreachable
+     */
+    '5XX': ErrorBody;
 };
 
 export type ListPromptsError = ListPromptsErrors[keyof ListPromptsErrors];
@@ -727,6 +752,40 @@ export type ListPromptsResponses = {
 };
 
 export type ListPromptsResponse = ListPromptsResponses[keyof ListPromptsResponses];
+
+export type RefreshRepoData = {
+    body?: never;
+    path: {
+        /**
+         * Repo Id
+         */
+        repo_id: string;
+    };
+    query?: never;
+    url: '/api/repos/{repo_id}/refresh';
+};
+
+export type RefreshRepoErrors = {
+    /**
+     * Bad input, unknown resource, unreadable
+     */
+    '4XX': ErrorBody;
+    /**
+     * git failed, timed out or unreachable
+     */
+    '5XX': ErrorBody;
+};
+
+export type RefreshRepoError = RefreshRepoErrors[keyof RefreshRepoErrors];
+
+export type RefreshRepoResponses = {
+    /**
+     * Successful Response
+     */
+    200: RepoDetail;
+};
+
+export type RefreshRepoResponse = RefreshRepoResponses[keyof RefreshRepoResponses];
 
 export type ListVersionsData = {
     body?: never;
@@ -751,9 +810,13 @@ export type ListVersionsData = {
 
 export type ListVersionsErrors = {
     /**
-     * Validation Error
+     * Bad input, unknown resource, unreadable
      */
-    422: HttpValidationError;
+    '4XX': ErrorBody;
+    /**
+     * git failed, timed out or unreachable
+     */
+    '5XX': ErrorBody;
 };
 
 export type ListVersionsError = ListVersionsErrors[keyof ListVersionsErrors];

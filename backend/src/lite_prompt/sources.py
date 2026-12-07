@@ -1,12 +1,25 @@
-"""Opened repositories (design §5, §6). P0: local paths; GitHub sources come in P4."""
+"""Opened repositories (design §5, §6): local paths and GitHub sources (cache clones, P4)."""
 
 import hashlib
-from dataclasses import dataclass
+import logging
+import threading
+from collections import OrderedDict
+from collections.abc import Mapping
+from dataclasses import dataclass, field
 from pathlib import Path
 
+from lite_prompt import github
 from lite_prompt.contracts import RepoDetail, RepoSummary
-from lite_prompt.errors import GitError, NotFound, SourceError
+from lite_prompt.errors import FetchFailed, GitError, GitTimeout, NotFound, SourceError
 from lite_prompt.git import Git
+from lite_prompt.github import GitHubSettings, GitHubSource
+
+log = logging.getLogger("lite_prompt.sources")
+
+STALE_ON_OPEN = 10 * 60  # seconds: opening a cache clone older than this fetches first (§6)
+REFRESH_EVERY = 60  # seconds: at most one fetch per repo per minute (§17.3)
+
+MAX_SNAPSHOTS = 64  # resolved snapshot shas remembered per repo, most recent kept
 
 
 def repo_id_for(canonical_source: str) -> str:
@@ -14,25 +27,112 @@ def repo_id_for(canonical_source: str) -> str:
 
 
 @dataclass(frozen=True)
+class Snapshot:
+    """A snapshot this process resolved (design §5): what history requests read at."""
+
+    repo_id: str
+    root: Path
+    sha: str
+    git: Git
+    worktree: bool  # the source has a working copy (local); GitHub cache clones do not
+    rules: Mapping[str, object] = field(default_factory=dict)  # command-line discovery overrides
+
+
+@dataclass(frozen=True)
 class _Opened:
     repo_id: str
     root: Path
     ref: str
+    remote: GitHubSource | None = None  # set for a GitHub source; root is then its cache clone
 
     @property
     def source(self) -> str:
-        return str(self.root)
+        return self.remote.canonical if self.remote else str(self.root)
+
+    @property
+    def name(self) -> str:
+        return self.remote.repo if self.remote else self.root.name
+
+    def rev(self, ref: str) -> str:
+        """What `ref` resolves as: a cache clone is never checked out, so its refs are the
+        remote-tracking ones."""
+        return ref if self.remote is None else f"refs/remotes/origin/{ref}"
 
 
 class Repos:
     """The repositories opened in this process, by id; the ref is resolved on every `get`."""
 
-    def __init__(self, *, git_executable: str = "git") -> None:
+    def __init__(
+        self,
+        *,
+        git_executable: str = "git",
+        github: GitHubSettings | None = None,
+        rule_overrides: Mapping[str, object] | None = None,
+    ) -> None:
+        """`rule_overrides`: discovery keys from the command line (design §7), applied to local
+        repos only."""
         self._git_executable = git_executable
+        self._rule_overrides = dict(rule_overrides or {})
+        self._github = github
         self._opened: dict[str, _Opened] = {}
+        self._snapshots: dict[str, OrderedDict[str, None]] = {}
+        self._snapshots_lock = threading.Lock()
+
+    @property
+    def github_settings(self) -> GitHubSettings:
+        if self._github is None:
+            self._github = GitHubSettings.from_env()
+        return self._github
 
     def _git(self, cwd: Path) -> Git:
         return Git(cwd, executable=self._git_executable)
+
+    def _remember(self, repo_id: str, sha: str) -> None:
+        with self._snapshots_lock:
+            shas = self._snapshots.setdefault(repo_id, OrderedDict())
+            shas[sha] = None
+            shas.move_to_end(sha)
+            while len(shas) > MAX_SNAPSHOTS:
+                shas.popitem(last=False)
+
+    def snapshot(self, repo_id: str, at: str) -> Snapshot:
+        """The snapshot `at` of an open repo; NotFound unless this process resolved that sha for
+        it (design §12) — so `at` can never name a ref, an option or another commit. No git call.
+        A GitHub cache clone has no working copy (design §8.4) and reads through the git runner
+        that carries its transport and credential settings."""
+        opened = self._opened.get(repo_id)
+        if opened is None:
+            raise NotFound(f"no open repository {repo_id}")
+        with self._snapshots_lock:
+            known = at in self._snapshots.get(repo_id, ())
+        if not known:
+            raise NotFound(f"{at!r} is not a snapshot of this repository; reload the page")
+        local = opened.remote is None
+        return Snapshot(
+            repo_id,
+            opened.root,
+            at,
+            self._git_for(opened),
+            worktree=local,
+            rules=self._rule_overrides if local else {},
+        )
+
+    def _git_for(self, opened: _Opened) -> Git:
+        if opened.remote is None:
+            return self._git(opened.root)
+        return Git(opened.root, executable=self._git_executable, env=self.github_settings.env())
+
+    def git(self, repo_id: str) -> Git:
+        """The git runner for an opened repo: in a cache clone it carries the transports and
+        credentials a partial clone needs to fetch blobs on demand."""
+        return self._git_for(self._get(repo_id))
+
+    def open_source(self, text: str, ref: str | None = None) -> RepoDetail:
+        """A source as typed (design §6): an existing local path wins; else a GitHub source;
+        else the local path's own error."""
+        if not Path(text).expanduser().exists() and github.looks_like_github(text):
+            return self.open_github(text, ref)
+        return self.open_local(Path(text), ref or "HEAD")
 
     def open_local(self, path: Path, ref: str = "HEAD") -> RepoDetail:
         path = path.expanduser()
@@ -45,38 +145,93 @@ class Repos:
             # a bare repo, a safe.directory ownership check, a broken .git file
             raise SourceError(f"cannot open {path} as a git repository: {exc.public()}") from exc
         root = Path(top.strip()).resolve()
-        opened = _Opened(repo_id_for(str(root)), root, ref)
+        return self._register(_Opened(repo_id_for(str(root)), root, ref))
+
+    def open_github(self, text: str, ref: str | None = None) -> RepoDetail:
+        """Clone into the cache on first open, fetch when the clone is older than 10 minutes
+        (a failed fetch keeps the cached snapshot), then resolve the ref (design §6)."""
+        source = github.parse_source(text)
+        ref = github.check_ref(ref or "HEAD")
+        settings = self.github_settings
+        path = github.cache_path(settings, source)
+        opened = _Opened(repo_id_for(source.canonical), path, ref, source)
+        self._check_collision(opened)  # before any network traffic
+        if not github.clone(settings, source, path, executable=self._git_executable):
+            try:
+                github.fetch(
+                    settings, source, path, executable=self._git_executable, min_age=STALE_ON_OPEN
+                )
+            except (FetchFailed, GitTimeout) as exc:
+                log.warning("showing the cached clone of %s: %s", source.canonical, exc.public())
+        return self._register(opened)
+
+    def _check_collision(self, opened: _Opened) -> None:
         known = self._opened.get(opened.repo_id)
-        if known is not None and known.root != root:
-            raise SourceError(f"repo id collision: {root} and {known.root} share {opened.repo_id}")
+        if known is not None and known.source != opened.source:
+            raise SourceError(
+                f"repo id collision: {opened.source} and {known.source} share {opened.repo_id}"
+            )
+
+    def _register(self, opened: _Opened) -> RepoDetail:
+        self._check_collision(opened)  # again for a GitHub source: cheap, a dict lookup
         detail = self._detail(opened)  # validates the ref before registering
         self._opened[opened.repo_id] = opened
         return detail
 
-    def get(self, repo_id: str) -> RepoDetail:
+    def _get(self, repo_id: str) -> _Opened:
         opened = self._opened.get(repo_id)
         if opened is None:
             raise NotFound(f"no open repository {repo_id}")
+        return opened
+
+    def get(self, repo_id: str) -> RepoDetail:
+        return self._detail(self._get(repo_id))
+
+    def refresh(self, repo_id: str) -> RepoDetail:
+        """GitHub sources: fetch, at most once a minute per repo; both: re-resolve the ref."""
+        opened = self._get(repo_id)
+        if opened.remote is not None:
+            github.fetch(
+                self.github_settings,
+                opened.remote,
+                opened.root,
+                executable=self._git_executable,
+                min_age=REFRESH_EVERY,
+            )
         return self._detail(opened)
+
+    def github_ids(self) -> list[str]:
+        return [o.repo_id for o in self._opened.values() if o.remote is not None]
 
     def list(self) -> list[RepoSummary]:
         return [self._detail(o) for o in self._opened.values()]
 
     def _detail(self, opened: _Opened) -> RepoDetail:
-        git = self._git(opened.root)
-        sha = git.resolve_commit(opened.ref)
+        git = self._git_for(opened)
+        sha = git.resolve_commit(opened.rev(opened.ref))
+        tag = None
+        if sha is None and opened.remote is not None and opened.ref != "HEAD":
+            # a cache clone's tags are plain tags; a remote branch of the same name wins
+            tag = sha = git.resolve_commit(f"refs/tags/{opened.ref}")
         if sha is None:
-            if git.resolve_commit("HEAD") is None:
+            if git.resolve_commit(opened.rev("HEAD")) is None:
                 raise SourceError(f"{opened.source} has no commits yet")
             raise SourceError(f"ref {opened.ref!r} does not name a commit in {opened.source}")
-        if opened.ref == "HEAD":
+        self._remember(opened.repo_id, sha)
+        branch: str | None
+        if opened.remote is not None:
+            branch = None if tag else opened.ref
+            if opened.ref == "HEAD":
+                tracking = git.run("rev-parse", "--abbrev-ref", opened.rev("HEAD")).strip()
+                branch = tracking.removeprefix("origin/")
+        elif opened.ref == "HEAD":
             branch = git.current_branch()
         else:
             branch = opened.ref if git.has_branch(opened.ref) else None
         return RepoDetail(
             repo_id=opened.repo_id,
-            name=opened.root.name,
-            kind="local",
+            name=opened.name,
+            kind="github" if opened.remote else "local",
             source=opened.source,
             ref=opened.ref,
             sha=sha,

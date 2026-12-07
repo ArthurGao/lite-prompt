@@ -1,0 +1,73 @@
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import {
+  RouterProvider,
+  createMemoryHistory,
+  createRootRoute,
+  createRouter,
+} from '@tanstack/react-router'
+import { render } from '@testing-library/react'
+import type { ReactNode } from 'react'
+import { vi } from 'vitest'
+import { client } from '@/client/client.gen'
+import { routeTree } from '@/routeTree.gen'
+
+/** Origin for the test client: Node's `Request` needs an absolute URL. */
+const ORIGIN = 'http://viewer.test'
+
+type Reply = { status?: number; body: unknown }
+export type ApiHandler = (url: URL) => Reply | undefined
+
+/**
+ * Replaces `fetch` — the only boundary mocked — with a router over the API paths. Unknown
+ * requests answer 404 in the API's error envelope, so a test never reaches the network.
+ */
+export function mockApi(handler: ApiHandler) {
+  client.setConfig({ baseUrl: ORIGIN })
+  const fetchMock = vi.fn(async (input: Request) => {
+    const url = new URL(input.url)
+    const reply = handler(url) ?? {
+      status: 404,
+      body: { error: { code: 'not_found', message: `no fixture for ${url.pathname}` } },
+    }
+    return new Response(JSON.stringify(reply.body), {
+      status: reply.status ?? 200,
+      headers: { 'Content-Type': 'application/json' },
+    })
+  })
+  vi.stubGlobal('fetch', fetchMock)
+  return fetchMock
+}
+
+function queryClient() {
+  return new QueryClient({ defaultOptions: { queries: { retry: false } } })
+}
+
+/** The whole app at `url`, on memory history. Returns the router to read its location. */
+export function renderApp(url: string) {
+  const router = createRouter({
+    routeTree,
+    history: createMemoryHistory({ initialEntries: [url] }),
+  })
+  const view = render(
+    <QueryClientProvider client={queryClient()}>
+      <RouterProvider router={router} />
+    </QueryClientProvider>,
+  )
+  return { router, ...view }
+}
+
+/** One component that renders `Link`s, inside a minimal router. */
+export async function renderWithRouter(ui: ReactNode) {
+  const rootRoute = createRootRoute({ component: () => ui })
+  const router = createRouter({
+    routeTree: rootRoute,
+    history: createMemoryHistory({ initialEntries: ['/'] }),
+  })
+  await router.load()
+  return render(
+    <QueryClientProvider client={queryClient()}>
+      {/* eslint-disable-next-line @typescript-eslint/no-explicit-any -- a test-only route tree */}
+      <RouterProvider router={router as any} />
+    </QueryClientProvider>,
+  )
+}

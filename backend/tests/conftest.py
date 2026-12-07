@@ -6,7 +6,14 @@ from pathlib import Path
 
 import pytest
 
+from lite_prompt.tokens import FakeCounter
 from tests.repo_builder import RepoBuilder
+
+
+def pytest_configure(config: pytest.Config) -> None:
+    config.addinivalue_line(
+        "markers", "timing: asserts a wall-clock bound from the design (deselect: -m 'not timing')"
+    )
 
 
 @pytest.fixture(autouse=True)
@@ -18,6 +25,14 @@ def git_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(home / ".gitconfig"))
     monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
     return home
+
+
+@pytest.fixture(autouse=True)
+def no_tokenizer_download(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Apps built in tests count tokens with FakeCounter: tiktoken's first use downloads its
+    encoding, and tests never touch the network (AGENTS.md rule 8). tests/unit/test_tokens.py
+    covers the real counter with the download blocked."""
+    monkeypatch.setattr("lite_prompt.tokens.default_counter", FakeCounter)
 
 
 @pytest.fixture

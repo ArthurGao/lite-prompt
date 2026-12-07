@@ -1,0 +1,9 @@
+# A rehearsal on the dev machine: Caddy published on loopback only (8783 http, 8784 https with
+# Caddy's internal CA for DOMAIN=localhost), never on 80/443. Use with:
+#   docker compose -f deploy/compose.yaml -f deploy/compose.rehearsal.yaml --env-file <env> up -d
+# and public_origin = "https://localhost:8784" in the config the env's LITE_PROMPT_CONFIG names.
+services:
+  caddy:
+    ports: !override
+      - "127.0.0.1:8783:80"
+      - "127.0.0.1:8784:443"

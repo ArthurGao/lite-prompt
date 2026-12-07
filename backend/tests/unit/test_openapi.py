@@ -28,8 +28,23 @@ def test_operation_ids() -> None:
         "health",
         "listRepos",
         "getRepo",
+        "refreshRepo",
         "listPrompts",
         "listVersions",
         "getContent",
         "getDiff",
     }
+
+
+def test_errors_are_declared_once_in_the_envelope() -> None:
+    """Every operation documents 4XX / 5XX as ErrorBody, so the generated client types errors;
+    FastAPI's HTTPValidationError never appears."""
+    spec = json.loads(load().spec())
+    for path, ops in spec["paths"].items():
+        for method, op in ops.items():
+            responses = op["responses"]
+            for status in ("4XX", "5XX"):
+                ref = responses[status]["content"]["application/json"]["schema"]["$ref"]
+                assert ref == "#/components/schemas/ErrorBody", (path, method, status)
+            assert "422" not in responses, (path, method)
+    assert "HTTPValidationError" not in spec["components"]["schemas"]

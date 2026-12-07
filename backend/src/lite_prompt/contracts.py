@@ -17,7 +17,7 @@ class Health(_Model):
 class RepoSummary(_Model):
     repo_id: str
     name: str
-    kind: Literal["local"]
+    kind: Literal["local", "github"]
     source: str
     ref: str
     sha: str
@@ -84,7 +84,7 @@ class Version(_Model):
     blob: str | None  # git blob sha of the content; None when deleted
     path: str  # the prompt's path at this version (renames)
     marks: list[Mark]
-    tokens: TokenCount | None  # None when the version is not readable (too large / not text)
+    tokens: TokenCount | None  # always None in a list: it reads no blobs (design §7); see Content
 
 
 class VersionList(_Model):
@@ -182,7 +182,8 @@ class Diff(_Model):
     right: Side
     summary: DiffSummary
     newline_style_changed: bool
-    coarse: bool  # line pass ran with autojunk (a side over 5 000 lines, design §9)
+    coarse: bool  # line alignment was approximated: a side over 5 000 lines or the work budget
+    # ran out (design §9)
     inline_skipped: bool  # a replace block too large for word-level spans
     hunks: list[Hunk]
     variables: VariableDiff | None  # None when neither side is a template

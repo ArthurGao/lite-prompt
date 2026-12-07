@@ -1,0 +1,20 @@
+# Build context = the repository root; only frontend/ and backend/ are copied (deploy/Dockerfile).
+# BuildKit reads this file because it sits next to the Dockerfile.
+**/.git
+**/.env
+**/.env.*
+**/node_modules
+**/.venv
+**/__pycache__
+**/.pytest_cache
+**/.mypy_cache
+**/.ruff_cache
+.claude
+deploy
+docs
+frontend/dist
+frontend/.e2e
+frontend/test-results
+frontend/playwright-report
+backend/src/lite_prompt/server/static
+backend/tests

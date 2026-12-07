@@ -1,24 +1,30 @@
 """The viewer's HTTP API (design §12) and the built single-page app with this process's token."""
 
 from pathlib import Path
+from typing import Annotated
 
-from fastapi import FastAPI, Request
+from fastapi import FastAPI, Query, Request
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import HTMLResponse, Response
 from fastapi.staticfiles import StaticFiles
 
-from lite_prompt import __version__
+from lite_prompt import __version__, tokens
 from lite_prompt.contracts import (
     Content,
     Diff,
+    ErrorBody,
     Health,
     PromptList,
     RepoDetail,
     RepoSummary,
+    Side,
     VersionList,
 )
-from lite_prompt.errors import LitePromptError, NotImplementedYet
-from lite_prompt.server.guard import Guard, error_body
+from lite_prompt.errors import LitePromptError, validation_problems
+from lite_prompt.history import History
+from lite_prompt.server.guard import Guard, Served, error_body
 from lite_prompt.sources import Repos
+from lite_prompt.tokens import Counter
 
 NO_FRONTEND = """<!doctype html><meta charset="utf-8"><title>lite-prompt</title>
 <p>The viewer's page is not built. From <code>backend/</code> run
@@ -30,7 +36,17 @@ def _error(status: int, message: str, code: str) -> Response:
     return Response(error_body(message, code), status_code=status, media_type="application/json")
 
 
-def create_app(repos: Repos, *, token: str, static_dir: Path | None, origins: set[str]) -> FastAPI:
+def create_app(
+    repos: Repos,
+    *,
+    token: str,
+    static_dir: Path | None,
+    origins: set[str],
+    served: Served | None = None,
+    counter: Counter | None = None,
+) -> FastAPI:
+    """`served`: served mode's guard settings (design §17.3); None for local mode. `counter`:
+    the token estimate (design §11); default tiktoken's o200k_base."""
     app = FastAPI(
         title="lite-prompt",
         version=__version__,
@@ -39,12 +55,22 @@ def create_app(repos: Repos, *, token: str, static_dir: Path | None, origins: se
         openapi_url="/api/openapi.json",
         # operationId = the route function's name, so the generated client reads listRepos()
         generate_unique_id_function=lambda route: route.name,
+        # one error shape for every failure (design §12); declaring 4XX also keeps FastAPI from
+        # documenting its own 422 validation body, which this app never sends
+        responses={
+            "4XX": {"model": ErrorBody, "description": "Bad input, unknown resource, unreadable"},
+            "5XX": {"model": ErrorBody, "description": "git failed, timed out or unreachable"},
+        },
     )
-    app.add_middleware(Guard, origins=origins, token=token)
+    app.add_middleware(Guard, origins=origins, token=token, served=served)
 
     @app.exception_handler(LitePromptError)
     async def _lite_prompt_error(_: Request, exc: LitePromptError) -> Response:
         return _error(exc.status, exc.public(), exc.code)
+
+    @app.exception_handler(RequestValidationError)
+    async def _bad_parameters(_: Request, exc: RequestValidationError) -> Response:
+        return _error(400, validation_problems(exc.errors(), "request", skip=1), "bad_request")
 
     @app.get("/api/health", response_model=Health)
     def health() -> Health:
@@ -58,19 +84,26 @@ def create_app(repos: Repos, *, token: str, static_dir: Path | None, origins: se
     def getRepo(repo_id: str) -> RepoDetail:
         return repos.get(repo_id)
 
+    @app.post("/api/repos/{repo_id}/refresh", response_model=RepoDetail)
+    def refreshRepo(repo_id: str) -> RepoDetail:
+        """GitHub sources: fetch (at most once a minute per repo); both: re-resolve the ref."""
+        return repos.refresh(repo_id)
+
     # History routes (design §12). `at` is a snapshot sha this process resolved; `path` / `rev` are
-    # checked against the allow-list (§13) before any git call. Stubs until P1 / P3 land.
+    # checked against the allow-list (§13) before any git call.
+    history = History(counter or tokens.default_counter())
+
     @app.get("/api/repos/{repo_id}/prompts", response_model=PromptList)
     def listPrompts(repo_id: str, at: str) -> PromptList:
-        raise NotImplementedYet("listing prompts lands in P1")
+        return history.prompts(repos.snapshot(repo_id, at))
 
     @app.get("/api/repos/{repo_id}/versions", response_model=VersionList)
     def listVersions(repo_id: str, at: str, path: str) -> VersionList:
-        raise NotImplementedYet("version history lands in P1")
+        return history.versions(repos.snapshot(repo_id, at), path)
 
     @app.get("/api/repos/{repo_id}/content", response_model=Content)
     def getContent(repo_id: str, at: str, path: str, rev: str) -> Content:
-        raise NotImplementedYet("reading a version lands in P1")
+        return history.content(repos.snapshot(repo_id, at), path, rev)
 
     @app.get("/api/repos/{repo_id}/diff", response_model=Diff)
     def getDiff(
@@ -80,9 +113,14 @@ def create_app(repos: Repos, *, token: str, static_dir: Path | None, origins: se
         left_rev: str,
         right_path: str,
         right_rev: str,
-        context: int = 3,
+        context: Annotated[int, Query(ge=-1)] = 3,
     ) -> Diff:
-        raise NotImplementedYet("diff lands in P3")
+        return history.diff(
+            repos.snapshot(repo_id, at),
+            Side(path=left_path, rev=left_rev),
+            Side(path=right_path, rev=right_rev),
+            context=context,
+        )
 
     index = static_dir / "index.html" if static_dir else None
 

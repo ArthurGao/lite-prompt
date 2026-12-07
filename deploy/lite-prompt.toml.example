@@ -1,0 +1,17 @@
+# lite-prompt deploy config (design §17.2). Copy to lite-prompt.toml next to compose.yaml.
+# No secrets here: LITE_PROMPT_GITHUB_TOKEN and LITE_PROMPT_PROXY_SECRET come from .env.
+
+mode = "served"
+# What the browser sees: the guard allows exactly this Host / Origin. Same host as DOMAIN in
+# .env (with the port when it is not 443).
+public_origin = "https://prompts.example.org"
+# Minutes between timed fetches of every repo (refresh in the page also fetches, at most once a
+# minute per repo).
+refresh_minutes = 10
+
+[[repos]]
+source = "ArthurGao/lite-rag"   # owner/repo on GitHub; lower-cased into one canonical id
+# ref = "main"                  # a branch or tag; default: the remote's default branch
+
+# [[repos]]
+# source = "ArthurGao/lite-mem"

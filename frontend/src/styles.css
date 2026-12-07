@@ -104,3 +104,30 @@
   font-family: var(--font-mono);
   font-size: 12px;
 }
+
+/*
+ * Visible whitespace on whitespace-only diff lines (design §9): the character stays in the text
+ * (copying gives the real tab / space); a pseudo-element draws the mark over it.
+ */
+.ws-tab,
+.ws-space {
+  position: relative;
+}
+.ws-tab::before,
+.ws-space::before {
+  position: absolute;
+  left: 0;
+  color: var(--muted);
+  pointer-events: none;
+}
+.ws-tab::before {
+  content: '→';
+}
+.ws-space::before {
+  content: '·';
+}
+
+/* The empty side of a split-diff row: a line exists only on the other side. */
+.diff-gap {
+  background: repeating-linear-gradient(135deg, var(--hover) 0 6px, var(--raised) 6px 12px);
+}

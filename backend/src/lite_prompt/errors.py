@@ -1,6 +1,9 @@
 """Errors, each with the HTTP status and code the API answers with (design §12); the CLI exits 2
 on any of them. `public()` is the one message both show."""
 
+from collections.abc import Iterable, Mapping, Sequence
+from typing import Any
+
 from lite_prompt.redact import first_line
 
 
@@ -52,14 +55,40 @@ class GitTimeout(GitError):
         return str(self)
 
 
+class FetchFailed(LitePromptError):
+    """A clone or fetch of a GitHub source failed. The message is one of the fixed texts of
+    design §12, never git's output (that goes to the log, redacted)."""
+
+    status = 502
+    code = "fetch_failed"
+
+
 class GitMissing(LitePromptError):
     """No usable git executable: absent, or older than lite-prompt needs."""
 
     code = "git_missing"
 
 
-class NotImplementedYet(LitePromptError):
-    """A route whose contract exists before its stage lands (contracts first)."""
+class NotText(LitePromptError):
+    """A version that cannot be shown as text: a NUL byte in its first 8 KB, or not a regular
+    file in the working copy (design §7)."""
 
-    status = 501
-    code = "not_implemented"
+    status = 422
+    code = "not_text"
+
+
+class TooLarge(LitePromptError):
+    """A version over the 1 MB read limit (design §7)."""
+
+    status = 422
+    code = "too_large"
+
+
+def validation_problems(errors: Iterable[Mapping[str, Any]], root: str, *, skip: int = 0) -> str:
+    """pydantic / FastAPI validation errors as one line, `location: message; …`, never echoing
+    the offending value. `skip` drops leading location parts (FastAPI's "query")."""
+
+    def where(loc: Sequence[object]) -> str:
+        return ".".join(str(part) for part in loc[skip:]) or root
+
+    return "; ".join(f"{where(e['loc'])}: {e['msg']}" for e in errors)

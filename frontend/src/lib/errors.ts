@@ -5,12 +5,18 @@
  */
 export function errorMessage(error: unknown): string {
   if (error instanceof Error) return error.message || 'unknown error'
-  if (typeof error === 'object' && error !== null && 'error' in error) {
-    const inner = (error as { error: unknown }).error
-    if (typeof inner === 'object' && inner !== null && 'message' in inner) {
-      const message = (inner as { message: unknown }).message
-      if (typeof message === 'string' && message) return message
-    }
-  }
-  return 'unknown error'
+  const message = envelope(error)?.message
+  return typeof message === 'string' && message ? message : 'unknown error'
+}
+
+/** The API's error code (`not_text`, `too_large`, `git_error`, …), or null when there is none. */
+export function errorCode(error: unknown): string | null {
+  const code = envelope(error)?.code
+  return typeof code === 'string' && code ? code : null
+}
+
+function envelope(error: unknown): { code?: unknown; message?: unknown } | null {
+  if (typeof error !== 'object' || error === null || !('error' in error)) return null
+  const inner = (error as { error: unknown }).error
+  return typeof inner === 'object' && inner !== null ? inner : null
 }

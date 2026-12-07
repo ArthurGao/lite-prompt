@@ -8,13 +8,21 @@ estimate.
 It never writes to your repository and never calls a model.
 
 ```
-liteprompt view ArthurGao/lite-rag   # from P4: cloned into ~/.cache/lite-prompt
-liteprompt view ../lite-rag          # a local clone (uncommitted edits shown from P2)
-liteprompt view                      # from P4: home page with open box + recent repos
+liteprompt view ArthurGao/lite-rag   # cloned into ~/.cache/lite-prompt
+liteprompt view ../lite-rag          # a local clone, uncommitted edits included
+liteprompt view                      # from P6: home page with open box + recent repos
 ```
 
-Status: **P0** — the server, guard, CLI and an empty Console page that lists the open repository. Prompts,
-versions and diffs come in P1–P3; see [`docs/lite-prompt-design.md`](docs/lite-prompt-design.md) §15.
+Served (a few people behind Caddy with one password): see [`deploy/README.md`](deploy/README.md).
+
+```
+liteprompt serve --config lite-prompt.toml   # in the container; Caddy in front
+```
+
+Status: **P0–P5 done** — prompts, versions with release marks, the working copy, any-two-version diffs (word
+level, Chinese-aware), template variables, token estimates, GitHub sources and a served deployment behind Caddy
+(`deploy/`). Next: the home page, merge expansion and polish (P6); see
+[`docs/lite-prompt-design.md`](docs/lite-prompt-design.md) §15.
 
 ## Run from source
 

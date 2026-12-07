@@ -1,0 +1,58 @@
+# lite-prompt served mode (design §17.4): the app behind Caddy. Values come from .env next to this
+# file (see .env.example); README.md has the steps. Each service gets only the variables it needs.
+name: lite-prompt
+
+services:
+  lite-prompt:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+    image: lite-prompt:local
+    restart: unless-stopped
+    # No `ports:` — only Caddy, on this compose network, reaches the app (design §17.1).
+    expose:
+      - "8780"
+    environment:
+      LITE_PROMPT_PROXY_SECRET: ${LITE_PROMPT_PROXY_SECRET:?set LITE_PROMPT_PROXY_SECRET in .env}
+      LITE_PROMPT_GITHUB_TOKEN: ${LITE_PROMPT_GITHUB_TOKEN:-}
+    volumes:
+      - data:/data
+      - ${LITE_PROMPT_CONFIG:-./lite-prompt.toml}:/etc/lite-prompt/lite-prompt.toml:ro
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+
+  caddy:
+    image: caddy:2.10.2-alpine
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    environment:
+      DOMAIN: ${DOMAIN:?set DOMAIN in .env}
+      BASIC_AUTH_USER: ${BASIC_AUTH_USER:?set BASIC_AUTH_USER in .env}
+      BASIC_AUTH_HASH: ${BASIC_AUTH_HASH:?set BASIC_AUTH_HASH in .env}
+      LITE_PROMPT_PROXY_SECRET: ${LITE_PROMPT_PROXY_SECRET:?set LITE_PROMPT_PROXY_SECRET in .env}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    cap_drop:
+      - ALL
+    cap_add:
+      - NET_BIND_SERVICE
+    security_opt:
+      - no-new-privileges:true
+    depends_on:
+      lite-prompt:
+        condition: service_healthy
+
+volumes:
+  data:
+  caddy_data:
+  caddy_config:

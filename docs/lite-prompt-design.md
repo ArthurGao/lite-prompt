@@ -244,15 +244,16 @@ only.
 `git for-each-ref --format=%(refname:short)%00%(objectname)%00%(*objectname) refs/tags/` filtered by
 `tag_pattern`; the peeled commit is used for annotated tags. Tags not reachable from the snapshot are ignored.
 
-Marks are computed **per tag, not per prompt**, once per snapshot:
+Marks are computed **per tag, not per prompt**, once per snapshot (as built in P2; the first design's binary
+search with `merge-base --is-ancestor` measured 16 ms per call — 700 calls, 11.6 s — and was replaced):
 
-1. **Anchor**: for each tag commit `T`, the newest main-line commit `A(T)` that is an ancestor of `T`. If `T` is on
-   the main line (a set lookup in the index), `A(T) = T`; otherwise a binary search over the main-line order with
-   `git merge-base --is-ancestor` (≈ log₂ of the main-line length calls per off-line tag; tags on the main line,
-   the common case, cost nothing).
-2. **Per prompt, no subprocess**: the mark goes on the newest version at or before `A(T)` in main-line order; none
+1. **Reachable tags**: one `git for-each-ref --merged=<snapshot> refs/tags/` call (filtered by `tag_pattern`).
+2. **Anchor**: for each tag commit `T`, the newest main-line commit `A(T)` that is an ancestor of `T`. A tag on the
+   main line is its own anchor (a set lookup in the index). For the off-line tags, one
+   `git rev-list --parents --stdin` over their ancestry feeds a memoised walk to the first main-line commit.
+3. **Per prompt, no subprocess**: the mark goes on the newest version at or before `A(T)` in main-line order; none
    when the prompt's history starts after `A(T)`.
-3. **Tag differs**: for off-line tags only, one `git cat-file --batch-check` process answers `T:<path at that
+4. **Tag differs**: for off-line tags only, one `git cat-file --batch-check` process answers `T:<path at that
    version>` for every (tag, prompt) pair; a blob different from the version's means the tag was cut on a branch
    that changed the prompt, and the mark says "tag differs from v<N>".
 
@@ -325,11 +326,15 @@ DiffLine { kind: "equal"|"delete"|"insert", left_no?, right_no?, text,
            spans?: [Span{start, end, kind:"equal"|"delete"|"insert"}], whitespace_only }
 ```
 
-Size bounds: a version over 1 MB is not read (§7). `SequenceMatcher(autojunk=False)` is quadratic on repetitive
-input, so the line-level pass uses `autojunk=False` only when both sides have at most 5 000 lines and switches to
-`autojunk=True` above that (flag `coarse: true`, shown in the UI); the token-level pass is skipped
-(`inline_skipped`) when a replace block exceeds 2 000 lines or 50 000 tokens. Acceptance includes a time bound on
-repetitive near-1 MB inputs (§15 P3).
+Size bounds: a version over 1 MB is not read (§7). `SequenceMatcher` is quadratic on repetitive input even with
+`autojunk=True` (measured in P3: 800 alternating lines took 4.6 s with it off; shuffled lines over 40 s with it on),
+so one `diff_texts` call has a **work budget** (about 12M units of scanned range plus visited equal pairs, about 1 s):
+each pass tries `autojunk=False` with at most half the remaining budget, then `autojunk=True`, then gives up aligning
+and shows the common prefix and suffix around one replace block. `coarse: true` (shown in the UI) means a side has
+over 5 000 lines or the budget ran out; the token-level pass is skipped (`inline_skipped`) when a replace block
+exceeds 2 000 lines or 50 000 tokens, or the budget ran out. Lines compare with their line ending, so a missing final
+newline is a visible whitespace-only change. Acceptance includes a time bound on repetitive near-1 MB inputs (§15
+P3). A Myers or patience diff would align repetitive files better; later, if a real prompt needs it.
 
 Views: **side by side** (default) and **unified**, toggled; deep-linkable (`/compare?left=…&right=…`).
 
@@ -359,12 +364,15 @@ correct from the template's point of view, documented in the UI tooltip.
 
 ## 11. Token estimate (G10)
 
-Shown per version and as a delta in the diff header, labelled **"≈ tokens (o200k)"**, always as an estimate: a
+Shown for the version being read (content) and as a delta in the diff header — not in the version list, which
+reads no blobs (§7) — labelled **"≈ tokens (o200k)"**, always as an estimate: a
 template's source is not what a model receives (variables unrendered, blocks unexpanded).
 
 Counter: `tiktoken` with the `o200k_base` encoding (reasonable on CJK). tiktoken downloads the encoding file on first
 use; the backend sets `TIKTOKEN_CACHE_DIR` to `~/.cache/lite-prompt/tiktoken`, and when the file is missing and the
-download fails it shows "—" with a reason instead of failing the page. A `Counter` protocol keeps it swappable; tests
+download fails it shows "—" with a reason instead of failing the page (the failure is remembered until restart).
+tiktoken downloads with no timeout, so the Docker image fetches the encoding at build time
+(`TIKTOKEN_CACHE_DIR=/opt/tiktoken`, §17.4). A `Counter` protocol keeps it swappable; tests
 use a deterministic fake counter and never download.
 
 Considered: lite-context's `CharEstimate` (no dependencies, but characters / 3.5 is far off for Chinese text); a
@@ -529,6 +537,50 @@ the list `git rev-parse --local-env-vars` prints) are dropped from the launching
 `git --version` is exit 2, not a traceback; the page shows the API's error message instead of an empty one.
 None rejected.
 
+#### P1–P5 — 2026-12-07, built in four parallel tracks and integrated
+
+How: contracts first (`e3fc57a`: every P1–P3 route and model, RepoBuilder history operations), then four subagents
+in their own git worktrees — A (P1 + P2 history), B (P3 diff / template / tokens, pure), C (P4 + P5 GitHub, served,
+deploy), D (frontend) — each test-first with mutation checks and its own Codex review; then integration on branch
+`integrate` (A → C → B → D) by the main session.
+
+Checks at the end: backend ruff, format, mypy strict, pytest **358 passed**, openapi current; frontend typecheck,
+lint, vitest **65 passed**, Playwright **3 passed** (home; P1 open → prompt → old version; P3 pick v1 and v3 →
+word highlights, variable chip, unified view); `liteprompt view ../lite-rag --check` and
+`liteprompt view ArthurGao/lite-rag --check` (a real clone, manual) → `/` 200, `/api/health` 200; Docker image
+builds on arm64, 262 MB (sum of layers), tiktoken counts offline on a read-only root. CI green on `main` after
+publishing (P0).
+
+Changes from the design, each recorded where it applies: marks via `for-each-ref --merged` + one `rev-list` walk
+(§8.3; the binary search measured 11.6 s); diff work budget and the wider meaning of `coarse` (§9); no token
+estimate in version lists (§11); synchronous clone, tag refs, per-service env, perl purge, tiktoken prefetch
+(§17.5); `RequestValidationError` → 400 envelope and 4XX / 5XX declared as `ErrorBody` (§12); command-line
+discovery overrides (§7).
+
+Integration findings: (1) `read_blob` ran without the cache clone's environment, so lazy blob fetches in a GitHub
+clone were refused — a merge-semantic bug between A (new Popen path) and C (`Git.env`), caught by the new
+cross-track test and fixed red → green; `_run` and `read_blob` now share `_argv` / `_env`. (2) The frontend's Refresh
+could not call `POST /refresh` (the route did not exist when D built it): it now posts with the page's token.
+
+/simplify on A, B, D and the integration (C had its own): applied — one validation-error formatter (was four), shared
+git argv / env, `context` validated at the route, one `TooLarge` path, per-repo single-flight index builds (a cold
+build of one repo blocked every other repo's requests: test red at 10 s → green), the index cache key includes a
+tag fingerprint (a tag created or fetched on an unchanged sha never reached the marks: test red → green), lists that
+carry working-copy state re-read after 5 s in the browser, shared test API / fake-git helpers, `WORKTREE` / `LineNo` /
+`Notice` reuse. The allow-list test's "no git call" became "no call but the fixed tag-fingerprint command": the
+spec (§13.4) is that no request input reaches git, and that command takes none. Deferred: the index walks the whole
+main line (0.29 s at 5 000 commits); per-blob caching of token counts and template analysis; a separate working-copy
+endpoint; `GET /api/repos` failing as a whole when one repo errors and its git calls per repo (P6, with the recent
+list's contract); a version row's subject line is not part of its link.
+
+Codex review of the integration: 2 findings, both rejected — "the token stops working for lazy fetches after a
+restart": every git call in a cache clone gets the credential helper from the current process's environment, so a
+restart with the token works and one without it cannot read a private repo by design (§17.3); "a dangling cache
+path is taken for a clone": clones land in `.<name>.partial` and are renamed only when complete.
+
+Open for the owner: the domain for the served deployment, which VM, whether private repos are listed (token), amd64
+build not yet verified.
+
 ### Review records
 
 - **2026-12-07, builder check (subagent) of the first draft**: `--follow` misbehaves on merges; Jinja's
@@ -628,7 +680,22 @@ fixed set of repos.
   it), update (`git pull && docker compose up -d --build`), roll back, and switch off. Oracle specifics follow
   `KB/global/accounts/oracle-vm/README.md` (Always Free limits, SSH only from the owner's IP).
 
-### 17.5 Not in P5
+### 17.5 As built in P5 (2026-12-07)
+
+- A configured repo is cloned **synchronously** at start (and on open): the API has no `cloning` state or 409 yet;
+  a slow first clone delays start-up, not a page.
+- A configured `ref` may be a branch of the remote or a tag (branch first).
+- No git call inherits `LITE_PROMPT_GITHUB_TOKEN` or `LITE_PROMPT_PROXY_SECRET`: the token reaches only the
+  credential helper of a cache clone's own calls, so a local repo's filter programs cannot read it.
+- `compose.yaml` gives each service only its own variables (`environment:`), not a shared `env_file`, so Caddy never
+  sees the GitHub token. `compose.rehearsal.yaml` publishes Caddy on 127.0.0.1:8783 / 8784 for a local rehearsal.
+- The image purges perl (git's porcelain only) to stay under 300 MB (245 MB measured on arm64) and carries the
+  tiktoken encoding (§11).
+- Verified on the dev machine (Docker, arm64): 401 without the password, 200 with it, refresh needs the page's token
+  and Origin, `POST /api/repos` 405, a request without the proxy secret 403, the app's port unpublished, uid 10001 on
+  a read-only root, no secret in `docker history`, `docker inspect` or the logs. The amd64 build is not yet verified.
+
+### 17.6 Not in P5
 
 Per-user accounts, audit of who viewed what, a published image (GHCR), and running on any platform other than a
 Docker host. Each is a later stage on the owner's go-ahead.

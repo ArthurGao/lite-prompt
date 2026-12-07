@@ -1,0 +1,25 @@
+# lite-prompt's only entry point (design §17.3): TLS for {$DOMAIN}, one shared password on every
+# path, and the proxy secret added to every request, so the app (which is never published) answers
+# only what comes through here. A client's own X-Lite-Prompt-Proxy header is overwritten.
+# DOMAIN: a real name (Let's Encrypt), the VM's IP through sslip.io (a real certificate without a
+# domain), or localhost (Caddy's internal CA, for a rehearsal on the dev machine).
+
+{$DOMAIN} {
+	encode zstd gzip
+
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		X-Content-Type-Options nosniff
+		Referrer-Policy no-referrer
+		X-Frame-Options DENY
+		-Server
+	}
+
+	basic_auth /* {
+		{$BASIC_AUTH_USER} {$BASIC_AUTH_HASH}
+	}
+
+	reverse_proxy lite-prompt:8780 {
+		header_up X-Lite-Prompt-Proxy {$LITE_PROMPT_PROXY_SECRET}
+	}
+}

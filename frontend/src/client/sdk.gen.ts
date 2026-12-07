@@ -2,7 +2,7 @@
 
 import type { Client, ClientMeta, Options as Options2, RequestResult, TDataShape } from './client';
 import { client } from './client.gen';
-import type { GetContentData, GetContentErrors, GetContentResponses, GetDiffData, GetDiffErrors, GetDiffResponses, GetRepoData, GetRepoErrors, GetRepoResponses, HealthData, HealthResponses, ListPromptsData, ListPromptsErrors, ListPromptsResponses, ListReposData, ListReposResponses, ListVersionsData, ListVersionsErrors, ListVersionsResponses } from './types.gen';
+import type { GetContentData, GetContentErrors, GetContentResponses, GetDiffData, GetDiffErrors, GetDiffResponses, GetRepoData, GetRepoErrors, GetRepoResponses, HealthData, HealthErrors, HealthResponses, ListPromptsData, ListPromptsErrors, ListPromptsResponses, ListReposData, ListReposErrors, ListReposResponses, ListVersionsData, ListVersionsErrors, ListVersionsResponses, RefreshRepoData, RefreshRepoErrors, RefreshRepoResponses } from './types.gen';
 
 export type Options<TData extends TDataShape = TDataShape, ThrowOnError extends boolean = boolean, TResponse = unknown> = Options2<TData, ThrowOnError, TResponse> & {
     /**
@@ -21,12 +21,12 @@ export type Options<TData extends TDataShape = TDataShape, ThrowOnError extends 
 /**
  * Health
  */
-export const health = <ThrowOnError extends boolean = false>(options?: Options<HealthData, ThrowOnError>): RequestResult<HealthResponses, unknown, ThrowOnError> => (options?.client ?? client).get<HealthResponses, unknown, ThrowOnError>({ url: '/api/health', ...options });
+export const health = <ThrowOnError extends boolean = false>(options?: Options<HealthData, ThrowOnError>): RequestResult<HealthResponses, HealthErrors, ThrowOnError> => (options?.client ?? client).get<HealthResponses, HealthErrors, ThrowOnError>({ url: '/api/health', ...options });
 
 /**
  * Listrepos
  */
-export const listRepos = <ThrowOnError extends boolean = false>(options?: Options<ListReposData, ThrowOnError>): RequestResult<ListReposResponses, unknown, ThrowOnError> => (options?.client ?? client).get<ListReposResponses, unknown, ThrowOnError>({ url: '/api/repos', ...options });
+export const listRepos = <ThrowOnError extends boolean = false>(options?: Options<ListReposData, ThrowOnError>): RequestResult<ListReposResponses, ListReposErrors, ThrowOnError> => (options?.client ?? client).get<ListReposResponses, ListReposErrors, ThrowOnError>({ url: '/api/repos', ...options });
 
 /**
  * Getrepo
@@ -47,6 +47,13 @@ export const getDiff = <ThrowOnError extends boolean = false>(options: Options<G
  * Listprompts
  */
 export const listPrompts = <ThrowOnError extends boolean = false>(options: Options<ListPromptsData, ThrowOnError>): RequestResult<ListPromptsResponses, ListPromptsErrors, ThrowOnError> => (options.client ?? client).get<ListPromptsResponses, ListPromptsErrors, ThrowOnError>({ url: '/api/repos/{repo_id}/prompts', ...options });
+
+/**
+ * Refreshrepo
+ *
+ * GitHub sources: fetch (at most once a minute per repo); both: re-resolve the ref.
+ */
+export const refreshRepo = <ThrowOnError extends boolean = false>(options: Options<RefreshRepoData, ThrowOnError>): RequestResult<RefreshRepoResponses, RefreshRepoErrors, ThrowOnError> => (options.client ?? client).post<RefreshRepoResponses, RefreshRepoErrors, ThrowOnError>({ url: '/api/repos/{repo_id}/refresh', ...options });
 
 /**
  * Listversions

@@ -118,3 +118,18 @@ def test_ensure_git_timeout(tmp_path: Path) -> None:
     with pytest.raises(GitMissing, match="did not answer"):
         ensure_git(fake_git(tmp_path, "hunggit", "sleep 5"), timeout=0.2)
     assert time.monotonic() - started < 2
+
+
+def test_secrets_are_not_inherited(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A local repo's configured programs (clean filters) must never see lite-prompt's secrets."""
+    monkeypatch.setenv("LITE_PROMPT_GITHUB_TOKEN", "tok-FAKE")
+    monkeypatch.setenv("LITE_PROMPT_PROXY_SECRET", "proxy-FAKE")
+    out = Git(tmp_path, executable=fake_git(tmp_path, "envgit", "env")).run("status")
+    assert "LITE_PROMPT_" not in out
+    assert "tok-FAKE" not in out and "proxy-FAKE" not in out
+
+
+def test_extra_env_is_added_last(tmp_path: Path) -> None:
+    exe = fake_git(tmp_path, "envgit", 'echo "proto=$GIT_ALLOW_PROTOCOL extra=$EXTRA"')
+    git = Git(tmp_path, executable=exe, env={"GIT_ALLOW_PROTOCOL": "https:file", "EXTRA": "x"})
+    assert "proto=https:file extra=x" in git.run("status")

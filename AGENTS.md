@@ -38,8 +38,10 @@ If a change must contradict the design, update the design in the same change and
 
 ## Current stage
 
-**P0 skeleton done (2026-12-07)**: viewer server, guard, CLI, Console SPA, e2e, CI (design §15 stage record).
-Next: P1 prompts and versions for local repos (design §15).
+**P0–P5 done (2026-12-07)**: history (main-line versions, marks, working copy), diff with word highlights,
+template variables and token estimates, GitHub sources, served mode behind Caddy and the Docker kit (design §15
+stage records). Next: deploying to the Oracle VM (owner decisions open), then P6 home page, merge expansion,
+polish and release.
 
 ## Rules
 

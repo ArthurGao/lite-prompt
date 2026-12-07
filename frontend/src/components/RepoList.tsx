@@ -1,3 +1,4 @@
+import { Link } from '@tanstack/react-router'
 import type { RepoSummary } from '@/client/types.gen'
 import { shortSha } from '@/lib/format'
 
@@ -14,7 +15,14 @@ export function RepoList({ repos }: { repos: RepoSummary[] }) {
     <ul className="divide-y divide-rule border-y border-rule bg-surface">
       {repos.map((repo) => (
         <li key={repo.repo_id} className="flex flex-wrap items-baseline gap-x-4 gap-y-1 px-4 py-2.5">
-          <span className="font-medium">{repo.name}</span>
+          <Link
+            to="/repos/$repoId"
+            params={{ repoId: repo.repo_id }}
+            search={{ at: repo.sha }}
+            className="font-medium text-ink underline-offset-2 hover:underline"
+          >
+            {repo.name}
+          </Link>
           <span className="mono text-ink-2">
             {repo.branch ?? 'detached'} · {shortSha(repo.sha)}
           </span>

@@ -1,4 +1,7 @@
-import { Link, Outlet, createRootRoute } from '@tanstack/react-router'
+import { useQuery } from '@tanstack/react-query'
+import { Link, Outlet, createRootRoute, useMatch } from '@tanstack/react-router'
+import { shortSha } from '@/lib/format'
+import { repoQuery } from '@/lib/queries'
 
 export const Route = createRootRoute({
   component: Shell,
@@ -13,17 +16,41 @@ export const Route = createRootRoute({
   ),
 })
 
-function Shell() {
+/** The open repo in the header: name and the snapshot the page reads (`branch · sha`). */
+function RepoCrumbs({ repoId, at }: { repoId: string; at: string | undefined }) {
+  const repo = useQuery(repoQuery(repoId))
+  if (!repo.data) return null
+  const sha = at ?? repo.data.sha
   return (
-    <div className="flex min-h-screen flex-col">
-      <header className="sticky top-0 z-20 border-b border-rule bg-surface">
+    <>
+      <Link
+        to="/repos/$repoId"
+        params={{ repoId }}
+        search={{ at: sha }}
+        className="text-ink-2 hover:text-ink"
+      >
+        {repo.data.name}
+      </Link>
+      <span className="mono rounded bg-canvas px-1.5 py-0.5 text-ink-2" title={sha}>
+        {repo.data.branch ?? 'detached'} · {shortSha(sha)}
+      </span>
+    </>
+  )
+}
+
+function Shell() {
+  const repoMatch = useMatch({ from: '/repos/$repoId', shouldThrow: false })
+  return (
+    <div className="flex h-screen flex-col">
+      <header className="z-20 flex-none border-b border-rule bg-surface">
         <div className="flex h-11 items-center gap-4 px-4">
           <Link to="/" className="font-semibold tracking-tight text-ink">
             lite-prompt
           </Link>
+          {repoMatch && <RepoCrumbs repoId={repoMatch.params.repoId} at={repoMatch.search.at} />}
         </div>
       </header>
-      <main className="flex-1">
+      <main className="flex min-h-0 flex-1 flex-col overflow-y-auto">
         <Outlet />
       </main>
     </div>

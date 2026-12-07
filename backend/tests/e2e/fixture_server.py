@@ -8,8 +8,10 @@ import os
 import shutil
 from pathlib import Path
 
+from lite_prompt import tokens
 from lite_prompt.server.run import serve
 from lite_prompt.sources import Repos
+from lite_prompt.tokens import FakeCounter
 from tests.repo_builder import RepoBuilder
 
 
@@ -18,9 +20,15 @@ def build(root: Path) -> Path:
         shutil.rmtree(root)
     builder = RepoBuilder(root / "fixture-prompts")
     builder.write("prompts/answer.j2", "You answer from the sources below.\n")
+    builder.write("prompts/route.txt", "Pick a route.\n")
     builder.commit("feat: answer prompt")
     builder.write("prompts/answer.j2", "You answer only from the sources below.\n")
-    sha = builder.commit("fix: say only")
+    builder.commit("fix: say only")
+    builder.tag("v0.1.0")
+    builder.write(
+        "prompts/answer.j2", "You answer only from the sources below, {{ title }}.\n语气：简洁。\n"
+    )
+    sha = builder.commit("feat: address the reader")
     (root / "fixture.json").write_text(json.dumps({"name": builder.root.name, "sha": sha}))
     return builder.root
 
@@ -35,9 +43,13 @@ def main() -> None:
     # tests/conftest.py does
     os.environ["GIT_CONFIG_GLOBAL"] = os.devnull
     os.environ["GIT_CONFIG_NOSYSTEM"] = "1"
+    # and no tokenizer download: estimates come from FakeCounter (words), as in tests/conftest.py
+    tokens.default_counter = FakeCounter
     repo = build(args.root)
     repos = Repos()
-    repos.open_local(repo)
+    repo_id = repos.open_local(repo).repo_id
+    fixture = json.loads((args.root / "fixture.json").read_text())
+    (args.root / "fixture.json").write_text(json.dumps(fixture | {"repo_id": repo_id}))
     serve(repos, "127.0.0.1", args.port, args.static)
 
 

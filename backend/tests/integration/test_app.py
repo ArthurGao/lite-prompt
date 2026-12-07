@@ -1,19 +1,10 @@
 from pathlib import Path
 
-from fastapi.testclient import TestClient
-
 from lite_prompt import __version__
-from lite_prompt.server.app import create_app
 from lite_prompt.sources import Repos
+from tests.api import client_for
 from tests.fakes import failing_git
 from tests.repo_builder import RepoBuilder
-
-BASE = "http://127.0.0.1:8780"
-
-
-def client_for(repos: Repos, static_dir: Path | None = None) -> TestClient:
-    app = create_app(repos, token="tok", static_dir=static_dir, origins={BASE})
-    return TestClient(app, base_url=BASE)
 
 
 def test_health() -> None:
@@ -81,21 +72,14 @@ def test_no_frontend_build() -> None:
     assert client.get("/api/health").status_code == 200
 
 
-def test_history_routes_are_declared_but_not_built(built: tuple[RepoBuilder, str]) -> None:
-    """Contracts first (P1-P3 tracks replace each stub): the routes exist with their parameters and
-    answer 501 in the error envelope until their stage lands."""
-    builder, sha = built
+def test_bad_parameters_use_the_error_envelope(built: tuple[RepoBuilder, str]) -> None:
+    """A missing or malformed query parameter is a 400 in the one error shape (design §12), not
+    FastAPI's default 422 body; 422 stays reserved for not_text / too_large."""
+    builder, _ = built
     repos = Repos()
     repo_id = repos.open_local(builder.root).repo_id
-    client = client_for(repos)
-    base = f"/api/repos/{repo_id}"
-    for url in (
-        f"{base}/prompts?at={sha}",
-        f"{base}/versions?at={sha}&path=prompts/a.j2",
-        f"{base}/content?at={sha}&path=prompts/a.j2&rev={sha}",
-        f"{base}/diff?at={sha}&left_path=prompts/a.j2&left_rev={sha}"
-        f"&right_path=prompts/a.j2&right_rev={sha}",
-    ):
-        r = client.get(url)
-        assert r.status_code == 501, url
-        assert r.json()["error"]["code"] == "not_implemented"
+    r = client_for(repos).get(f"/api/repos/{repo_id}/prompts")
+    assert r.status_code == 400
+    body = r.json()
+    assert body["error"]["code"] == "bad_request"
+    assert "at" in body["error"]["message"]
