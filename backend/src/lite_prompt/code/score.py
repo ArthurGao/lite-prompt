@@ -87,7 +87,7 @@ _HTML_TAGS = (
     "|style|form|input|button|label|section|header|footer|nav|strong|em|b|i"
 )
 _HTML_TAG = re.compile(rf"<(?:{_HTML_TAGS})\b[^<>]*>", re.IGNORECASE)
-_XML_PAIR = re.compile(r"<([A-Za-z_][\w-]*)>[\s\S]*?</\1>")
+_TAG = re.compile(r"<(/?)([A-Za-z_][\w-]*)>")
 _JINJA = re.compile(r"\{\{\s*([\w.]+)\s*\}\}")
 _SQL = re.compile(
     r"^\s*(?:select\s[\s\S]+?\sfrom\s|insert\s+into\s|update\s+\w+\s+set\s|delete\s+from\s"
@@ -160,6 +160,22 @@ def _call(sink: str | None) -> tuple[str, str]:
     return parts[-1], parts[-2] if len(parts) > 1 else ""
 
 
+def _first_tag_pair(text: str) -> int | None:
+    """Where the first `<name>` (not an HTML tag) that is closed later by `</name>` opens; one
+    linear pass (a back-referencing regex was quadratic on many unclosed tags)."""
+    opens: list[tuple[int, int, str]] = []
+    last_close: dict[str, int] = {}
+    for m in _TAG.finditer(text):
+        name = m[2]
+        if _HTML_TAG.fullmatch(f"<{name}>"):
+            continue
+        if m[1]:
+            last_close[name] = m.start()
+        else:
+            opens.append((m.start(), m.end(), name))
+    return next((start for start, end, name in opens if last_close.get(name, -1) >= end), None)
+
+
 def _shape(text: str) -> list[str]:
     """Instruction features in the order they first appear."""
     found: list[tuple[int, str]] = []
@@ -170,9 +186,9 @@ def _shape(text: str) -> list[str]:
     numbered = list(_NUMBERED.finditer(text))
     if len(numbered) >= 2:
         found.append((numbered[0].start(), "numbered rules"))
-    tags = [m for m in _XML_PAIR.finditer(text) if not _HTML_TAG.fullmatch(f"<{m[1]}>")]
-    if tags:
-        found.append((tags[0].start(), "<tags>"))
+    pair = _first_tag_pair(text)
+    if pair is not None:
+        found.append((pair, "<tags>"))
     section = _SECTION.search(text)
     if section:
         found.append((section.start(), "sections"))

@@ -642,6 +642,11 @@ Checks: backend ruff, format, mypy (strict) clean, 596 passed, openapi current; 
 passed, build; e2e 4 passed (new: a C# prompt listed under its file at its line, opened, its code shown, v1 → v2
 diffed; seen red by sending the file instead of the id).
 
+After the commit, a security review of it found two ways a hostile repository could stall a scan (§13.9), both fixed
+red → green and mutation-checked: the score's tag-pair regex backtracked quadratically on many unclosed `<a>` (a
+600 KB candidate took 500 s; now one linear pass); a join with a long separator between many parts built text many
+times the file's size and was rebuilt once per literal (now capped at the 1 MB source limit and built once per scan).
+
 
 
 - **2026-12-07, builder check (subagent) of the first draft**: `--follow` misbehaves on merges; Jinja's

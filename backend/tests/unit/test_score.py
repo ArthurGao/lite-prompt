@@ -379,3 +379,22 @@ def test_the_template_reason_names_what_the_variables_panel_names() -> None:
     text = "Summarise ticket {0} for {name,10} in two lines. Do not add totals like ${a + b}."
     got = score(cand(text, name="userPrompt"))
     assert [r for r in got.reasons if r.startswith("template:")] == ["template: {0}, {name}"]
+
+
+@pytest.mark.timing
+def test_hostile_text_is_scored_in_linear_time() -> None:
+    """Security review P7a: `<a>` repeated with no closing tag made the tag-pair regex scan the
+    rest of the text from every opening (quadratic). A 600 KB candidate scores in well under a
+    second."""
+    import time
+
+    text = "You are a helpful assistant. " + "<a>" * 200_000
+    started = time.monotonic()
+    score(cand(text, name="systemPrompt"))
+    assert time.monotonic() - started < 1.0
+
+
+def test_a_tag_pair_is_still_found_after_unclosed_tags() -> None:
+    text = "<x> <y> You are a reviewer. <source>{doc}</source> Answer in one line."
+    got = score(cand(text, name="systemPrompt"))
+    assert any(r.startswith("shape: ") and "'<tags>'" in r for r in got.reasons), got.reasons

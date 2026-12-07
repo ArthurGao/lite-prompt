@@ -374,3 +374,19 @@ def test_nested_functions_and_decorators() -> None:
     assert [(c.symbol, c.line_start) for c in scan("api/routes.py", src.encode())] == [
         ("api.routes.ask.inner", 4)
     ]
+
+
+def test_a_join_that_would_amplify_the_source_is_not_built() -> None:
+    """Security review P7a: a large separator joined between many elements would build text
+    many times the file's size. A join whose result passes the source size cap yields no
+    candidate (and is never built)."""
+    import time
+
+    from lite_prompt.code.scanner import MAX_SOURCE_BYTES, scan
+
+    sep = "s" * 300_000
+    source = f'BIG = "{sep}".join([{", ".join(chr(34) + "a" + chr(34) for _ in range(2_000))}])\n'
+    started = time.monotonic()
+    found = scan("app/big.py", source.encode())
+    assert time.monotonic() - started < 2.0
+    assert all(len(c.text) <= MAX_SOURCE_BYTES for c in found)

@@ -296,6 +296,9 @@ class _Scanner:
         self.source = source
         self.tree = tree
         self.consumed: set[int] = set()
+        # each enclosing expression is built once, whichever of its literals asks first (a join
+        # too large to build would otherwise be retried, and its separator decoded, per literal)
+        self._roots: dict[int, tuple[_Built | None, list[int]]] = {}
         self.candidates: list[tuple[int, Candidate]] = []
         self._collect: list[int] | None = None
 
@@ -391,8 +394,14 @@ class _Scanner:
         return out
 
     def join_parts(self, parts: list[Node], separator: str) -> _Built | None:
+        """The parts joined by `separator`; None when none is a literal, or when the result
+        would pass the source size cap (a long separator between many parts would build text
+        many times the file's size)."""
         texts: list[str] = []
         literal = False
+        size = len(separator) * max(0, len(parts) - 1)
+        if size > MAX_SOURCE_BYTES:
+            return None
         for part in parts:
             built = self.build(part)
             if built is None:
@@ -400,6 +409,9 @@ class _Scanner:
             else:
                 texts.append(built.text)
                 literal = True
+            size += len(texts[-1])
+            if size > MAX_SOURCE_BYTES:
+                return None
         if not literal:
             return None
         return _Built(separator.join(texts), True)
@@ -425,8 +437,10 @@ class _Scanner:
         for node in reversed(chain):
             if node.type not in self.buildable:
                 continue
-            collected: list[int] = []
-            built = self.build_collecting(node, collected)
+            if node.id not in self._roots:
+                collected: list[int] = []
+                self._roots[node.id] = (self.build_collecting(node, collected), collected)
+            built, collected = self._roots[node.id]
             if built is not None and literal.id in collected:
                 return node, built, collected
         collected = []
