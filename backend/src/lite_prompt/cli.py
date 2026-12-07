@@ -14,10 +14,12 @@ from typing import Annotated
 import typer
 
 from lite_prompt import __version__
-from lite_prompt.deploy_config import load_config
+from lite_prompt.deploy_config import DeployConfig, load_config
 from lite_prompt.errors import LitePromptError, SourceError
 from lite_prompt.git import ensure_git
+from lite_prompt.github import cache_root
 from lite_prompt.repo_config import DEFAULTS, with_overrides
+from lite_prompt.review import Reviewer, build_reviewer
 from lite_prompt.server import run as server_run
 from lite_prompt.server.guard import Served
 from lite_prompt.sources import Repos
@@ -84,6 +86,18 @@ def _repos(rules: dict[str, object] | None = None) -> Repos:
     return Repos(git_executable=executable, rule_overrides=rules)
 
 
+def _reviewer(config: DeployConfig | None) -> Reviewer | None:
+    """The model review a config's `[review]` asks for (design §18.3), its verdicts and budget
+    under the cache root; None without one (and lite-model is never imported)."""
+    if config is None or config.review is None:
+        return None
+    return build_reviewer(
+        config.review.models,
+        cache_root() / "reviews",
+        max_calls_per_day=config.review.max_calls_per_day,
+    )
+
+
 def _check(name: str, repos: Repos, static_dir: Path, served: Served | None) -> None:
     codes = server_run.check(repos, static_dir, served)
     typer.echo(f"{name} check: / {codes['/']}, /api/health {codes['/api/health']}")
@@ -119,9 +133,11 @@ def view(
     """Serve the viewer for one repository, or the repos a config lists (loopback only).
     --include / --exclude / --tag-pattern override the repo's .lite-prompt.toml for local repos."""
     server_run.check_host(host)
+    settings = load_config(config) if config is not None else None
+    reviewer = _reviewer(settings)  # a bad [review] stops here, before any clone
     repos = _repos(rule_overrides(include, exclude, tag_pattern))
-    if config is not None:
-        for entry in load_config(config).repos:
+    if settings is not None:
+        for entry in settings.repos:
             repos.open_source(entry.source, entry.ref)
     if source is not None:
         repos.open_source(source, ref)
@@ -132,7 +148,7 @@ def view(
     url = server_run.base_url(host, port) + "/"
     typer.echo(f"lite-prompt on {url}  (Ctrl-C stops)")
     on_listening = functools.partial(webbrowser.open, url) if open_browser else None
-    server_run.serve(repos, host, port, static_dir, on_listening)
+    server_run.serve(repos, host, port, static_dir, on_listening, reviewer=reviewer)
 
 
 @app.command()
@@ -148,6 +164,7 @@ def serve(
     settings = load_config(config)  # a served config: a public origin, GitHub sources only
     # refused before any clone or bind: no served mode without the proxy in front
     served = server_run.served_settings(settings, os.environ)
+    reviewer = _reviewer(settings)  # a bad [review] stops the start too
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
     repos = _repos()
     for entry in settings.repos:
@@ -158,5 +175,11 @@ def serve(
         return
     typer.echo(f"lite-prompt serving {served.public_origin} on {host}:{port}")
     server_run.serve(
-        repos, host, port, static_dir, served=served, refresh_every=settings.refresh_minutes * 60
+        repos,
+        host,
+        port,
+        static_dir,
+        served=served,
+        refresh_every=settings.refresh_minutes * 60,
+        reviewer=reviewer,
     )

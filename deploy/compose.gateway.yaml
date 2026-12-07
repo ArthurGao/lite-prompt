@@ -1,0 +1,21 @@
+# Overlay for a host whose llm-gateway (127.0.0.1:8787, loopback only) reviews uncertain prompts
+# in code (design §18.3, P7b). Both services use the host's network, so the app reaches the
+# gateway directly on loopback. Enable it in .env with
+#   COMPOSE_FILE=compose.yaml:compose.gateway.yaml
+# The app listens on 127.0.0.1:8780 only; Caddy, also on the host's network, still is the only way
+# in (80 / 443) and sends every request on with the proxy secret.
+services:
+  lite-prompt:
+    network_mode: host
+    command:
+      ["liteprompt", "serve", "--config", "/etc/lite-prompt/lite-prompt.toml", "--host", "127.0.0.1"]
+    environment:
+      # the gateway's bearer token (its local_token_env); [review] in lite-prompt.toml names this
+      # variable as the gateway backend's api_key_env
+      LITE_PROMPT_GATEWAY_TOKEN: ${LITE_PROMPT_GATEWAY_TOKEN:?set LITE_PROMPT_GATEWAY_TOKEN in .env}
+
+  caddy:
+    network_mode: host
+    ports: !reset []
+    environment:
+      UPSTREAM: 127.0.0.1:8780

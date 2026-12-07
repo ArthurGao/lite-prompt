@@ -287,6 +287,34 @@ export const codePython = codePrompt(PY_PATH, PY_ID, {
   reasons: ['name: SYSTEM_PROMPT'],
 })
 
+/* The model review (design §18.3): one candidate a model confirmed, one still waiting for it. */
+export const MODEL_ID = `${CODE_PATH}#Ppm.DraftService.Review.reviewPrompt`
+export const PENDING_ID = `${CODE_PATH}#Ppm.DraftService.Notes.notePrompt`
+
+export const codeModel = codePrompt(CODE_PATH, MODEL_ID, {
+  language: 'csharp',
+  symbol: 'Ppm.DraftService.Review.reviewPrompt',
+  line: 150,
+  confidence: 0.5,
+  detected_by: 'model',
+  reasons: ['name: reviewPrompt', 'model: user — Asks a model to review a draft.'],
+})
+
+export const codePending = codePrompt(CODE_PATH, PENDING_ID, {
+  language: 'csharp',
+  symbol: 'Ppm.DraftService.Notes.notePrompt',
+  line: 160,
+  confidence: 0.5,
+  detected_by: 'uncertain',
+  reasons: ['name: notePrompt', 'model: review pending'],
+})
+
+/** A prompt file, a static code prompt, a model-confirmed one and one pending review. */
+export const reviewedPrompts: PromptList = {
+  ...prompts,
+  prompts: [...prompts.prompts.slice(0, 1), codeSystem, codeModel, codePending],
+}
+
 /** Two prompt files and four code prompts (one uncertain) in two source files. */
 export const mixedPrompts: PromptList = {
   ...prompts,

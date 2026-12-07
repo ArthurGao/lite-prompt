@@ -647,6 +647,29 @@ red → green and mutation-checked: the score's tag-pair regex backtracked quadr
 600 KB candidate took 500 s; now one linear pass); a join with a long separator between many parts built text many
 times the file's size and was rebuilt once per literal (now capped at the 1 MB source limit and built once per scan).
 
+#### P7b / P7c — 2026-12-07, model review and the demo with prompts in code
+
+P7b built by a subagent in its own worktree (§18.3 as built): `review.py`, lite-model 0.8.0 (release wheel; its pins
+moved pydantic to 2.14.3 and typer to 0.27.3), `[review]` in the deploy config, tests on lite-model's `FakeModel` only
+(29 mutations caught; its own /simplify and Codex review — fixed: a budget not shared by two processes over one cache;
+rejected: "the first visitor request triggers calls", as the decision then stood). The Codex review of the whole
+stage diff raised that same point as High, and on reflection it holds: in served mode the first request to a snapshot
+started the reviews. Fixed (tests red first, mutation-checked): served mode only prepares review items when it builds
+an index; the timed refresh thread submits them, at start and after each fetch (`run.review_pass`); local mode, the
+owner's own viewer, still submits when it builds. A review now starts at most `refresh_minutes` after a push.
+
+Deployment changed on the way (owner decision): instead of a bridge unit and a firewall rule, `compose.gateway.yaml`
+puts both services on the host network, as cairn's worker is, and the Caddyfiles take `{$UPSTREAM}` (checked with
+`caddy adapt` with and without it, and `docker compose config` on the overlay). Codex on the overlay: the app binds
+loopback, Caddy is still the only way in, the guard and the token hold.
+
+P7c: `ppmai-prompts-sim` regenerated (force-pushed with its tags): a C# service with a raw-string fallback prompt
+(three versions), a verbatim string passed to `ChatMessage.CreateSystemMessage`, a Word add-in template literal, a
+`StringBuilder` user prompt removed when prompts moved to files, and non-prompts (SQL, an HTML e-mail, log
+messages) that are not listed; `[code] include = ["src/**"]` keeps its own generator script out.
+
+Checks: backend ruff, format, mypy clean, 649 passed, openapi current; frontend typecheck, lint, 163 passed, build.
+
 
 
 - **2026-12-07, builder check (subagent) of the first draft**: `--follow` misbehaves on merges; Jinja's
@@ -870,6 +893,20 @@ override both, so a repo can settle its own edge cases.
   "uncertain — review pending" and the review runs in the background. On the demo VM this keeps the rule that only
   the owner triggers model calls (`KB/global/accounts/oracle-vm/`): only the owner pushes to the configured repos.
 - A budget per day (`[review] max_calls_per_day`, default 200); over it, candidates stay "uncertain".
+- **As built (P7b)**: `review.py`; the verdict is applied when a list is built (a verdict that lands later shows
+  without rebuilding the index): a prompt → `detected_by: "model"` and the reason `model: <kind> — <reason>`; not a
+  prompt → not listed (still reachable by id: it is a scanned candidate, the allow-list is unchanged); pending →
+  "uncertain" with `model: review pending`. Context: 9 lines above, the string's lines, 9 below, without line
+  numbers (moved code keeps its verdict); text and context go in as one JSON object, and the system prompt says it
+  is untrusted data. Store: one JSON file per key under `<cache>/reviews/`, atomic writes; budget in
+  `budget.json` per UTC date under an `fcntl` lock (shared by processes over one cache). A failed call logs the
+  exception type only; the next index build retries it. Without `[review]` lite-model is not imported. Known edge:
+  an index evicted from the 8-snapshot cache and rebuilt by a visitor's request resubmits only candidates that
+  failed or met the budget (reviewed ones are stored), so the daily budget bounds it.
+- **Deployment (demo)**: the VM's llm-gateway is loopback-only, so `deploy/compose.gateway.yaml` puts both
+  services on the host network (as cairn's `docker-compose.llmgw.yml` does for its worker): the app binds
+  `127.0.0.1:8780` and calls `127.0.0.1:8787` with the gateway's token; Caddy keeps 80 / 443 and reaches the app
+  through `{$UPSTREAM}`. Owner decision 2026-12-07 (simpler than a bridge unit and a firewall rule).
 
 ### 18.4 Identity and history
 

@@ -1,16 +1,18 @@
-"""The deploy config, `lite-prompt.toml` (design §17.2): which repos to show and, in served mode,
-the public origin. Parsed with tomllib and validated by pydantic; unknown keys are refused (a
-secret belongs in the environment, never here) and errors never echo a value."""
+"""The deploy config, `lite-prompt.toml` (design §17.2): which repos to show, in served mode the
+public origin, and optionally the model review of uncertain prompts in code (`[review]`, §18.3).
+Parsed with tomllib and validated by pydantic; unknown keys are refused (a secret belongs in the
+environment, never here) and errors never echo a value."""
 
 import tomllib
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 from urllib.parse import urlsplit
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 
 from lite_prompt.errors import SourceError, validation_problems
 from lite_prompt.github import looks_like_github
+from lite_prompt.review import DEFAULT_MAX_CALLS_PER_DAY
 
 
 class _Model(BaseModel):
@@ -22,12 +24,37 @@ class RepoEntry(_Model):
     ref: str | None = None  # a branch or tag; default: the remote's default branch
 
 
+class ReviewConfig(_Model):
+    """`[review]`: the model that reviews uncertain prompts in code (design §18.3). `models` is a
+    lite-model `ModelsConfig` (backend, model, backends, roles, ...); keys come from the
+    environment variables it names (`api_key_env`), never from this file."""
+
+    max_calls_per_day: int = Field(default=DEFAULT_MAX_CALLS_PER_DAY, ge=0)
+    models: dict[str, Any]
+
+    @field_validator("models")
+    @classmethod
+    def _models(cls, value: dict[str, Any]) -> dict[str, Any]:
+        """Validated as lite-model's ModelsConfig now, so a bad one stops the start; kept as a
+        dict, so lite-model is imported only when a config has `[review]`. The problems name
+        fields, never their values."""
+        from lite_model import ModelsConfig
+
+        try:
+            ModelsConfig.model_validate(value)
+        except ValidationError as exc:
+            errors = exc.errors(include_input=False, include_url=False, include_context=False)
+            raise ValueError(validation_problems(errors, "models")) from None
+        return value
+
+
 class DeployConfig(_Model):
     mode: Literal["local", "served"] = "local"
     public_origin: str | None = None  # what the browser sees; required to serve (§17.1)
     cors_origin: str | None = None  # the page's origin when it runs elsewhere (Vercel, §17.6)
     refresh_minutes: int = Field(default=10, ge=1)
     repos: list[RepoEntry] = Field(min_length=1)
+    review: ReviewConfig | None = None  # none: no model review, no lite-model client
 
     @field_validator("public_origin", "cors_origin")
     @classmethod

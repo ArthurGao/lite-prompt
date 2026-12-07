@@ -19,9 +19,12 @@ from pathlib import Path
 
 import httpx2
 import uvicorn
+from fastapi import FastAPI
 
 from lite_prompt.deploy_config import DeployConfig
 from lite_prompt.errors import LitePromptError, SourceError
+from lite_prompt.history import History
+from lite_prompt.review import Reviewer
 from lite_prompt.server.app import create_app
 from lite_prompt.server.guard import MIN_PROXY_SECRET, PROXY_HEADER, Served, is_loopback
 from lite_prompt.sources import Repos
@@ -53,9 +56,13 @@ class TimedRefresh:
     """Served mode's fetch of every GitHub repo each `every` seconds (design §17.1); a failure
     is logged and the cached snapshot stays."""
 
-    def __init__(self, repos: Repos, every: float) -> None:
+    def __init__(
+        self, repos: Repos, every: float, after: Callable[[], object] | None = None
+    ) -> None:
+        """`after`: runs once at start and after each tick (served mode's review pass)."""
         self.repos = repos
         self.every = every
+        self.after = after
         self._stop = threading.Event()
 
     def tick(self) -> None:
@@ -65,9 +72,19 @@ class TimedRefresh:
             except LitePromptError as exc:
                 log.warning("timed refresh of %s failed: %s", repo_id, exc.public())
 
+    def _after(self) -> None:
+        if self.after is None:
+            return
+        try:
+            self.after()
+        except Exception:  # the pass must not stop the timed refresh
+            log.exception("the background pass after a timed refresh failed")
+
     def _run(self) -> None:
+        self._after()
         while not self._stop.wait(self.every):
             self.tick()
+            self._after()
 
     def start(self) -> threading.Thread:
         thread = threading.Thread(target=self._run, name="timed-refresh", daemon=True)
@@ -78,13 +95,26 @@ class TimedRefresh:
         self._stop.set()
 
 
+def review_pass(repos: Repos, history: History) -> None:
+    """Served mode's model review (design §18.3): each open repo's current snapshot submits its
+    uncertain prompts in code. Run by the timed refresh only, never by a request."""
+    for summary in repos.list():
+        try:
+            detail = repos.get(summary.repo_id)
+            history.request_reviews(repos.snapshot(detail.repo_id, detail.sha))
+        except LitePromptError as exc:
+            log.warning("review pass over %s failed: %s", summary.repo_id, exc.public())
+
+
 @contextmanager
-def _timed_refresh(repos: Repos, every: float | None) -> Iterator[None]:
+def _timed_refresh(
+    repos: Repos, every: float | None, after: Callable[[], object] | None = None
+) -> Iterator[None]:
     """A TimedRefresh running while the block runs; nothing when `every` is None."""
     if not every:
         yield
         return
-    refresher = TimedRefresh(repos, every)
+    refresher = TimedRefresh(repos, every, after)
     refresher.start()
     try:
         yield
@@ -112,10 +142,16 @@ def _origins(host: str, port: int) -> set[str]:
 
 @contextmanager
 def _viewer(
-    repos: Repos, host: str, port: int, static_dir: Path, served: Served | None = None
+    repos: Repos,
+    host: str,
+    port: int,
+    static_dir: Path,
+    served: Served | None = None,
+    reviewer: Reviewer | None = None,
 ) -> Iterator[tuple[uvicorn.Server, socket.socket]]:
     """Bound and ready to run. Local mode (`served` None) refuses a non-loopback host before
-    binding; served mode binds any host, its guard requiring the proxy secret on every request."""
+    binding; served mode binds any host, its guard requiring the proxy secret on every request.
+    `reviewer`: the model review of uncertain prompts in code (design §18.3), or None."""
     if served is None:
         check_host(host)
     family = socket.AF_INET6 if ":" in host else socket.AF_INET
@@ -133,6 +169,8 @@ def _viewer(
             static_dir=static_dir,
             origins=_origins(host, sock.getsockname()[1]),
             served=served,
+            reviewer=reviewer,
+            review_on_build=served is None,  # served mode: the background pass submits
         )
         yield uvicorn.Server(uvicorn.Config(app, log_level="warning", lifespan="off")), sock
 
@@ -146,17 +184,21 @@ def serve(
     *,
     served: Served | None = None,
     refresh_every: float | None = None,
+    reviewer: Reviewer | None = None,
 ) -> None:
     """Run the viewer until interrupted; `on_listening` runs once the socket accepts
     connections (opening the browser earlier could show a refused connection). `refresh_every`
-    (seconds) starts the timed refresh of GitHub repos."""
-    with (
-        _viewer(repos, host, port, static_dir, served) as (server, sock),
-        _timed_refresh(repos, refresh_every),
-    ):
-        if on_listening is not None:
-            on_listening()
-        server.run(sockets=[sock])
+    (seconds) starts the timed refresh of GitHub repos; in served mode with a reviewer it also
+    runs the review pass, at start and after each refresh (design §18.3)."""
+    with _viewer(repos, host, port, static_dir, served, reviewer) as (server, sock):
+        app = server.config.app
+        assert isinstance(app, FastAPI)
+        history: History = app.state.history
+        after = (lambda: review_pass(repos, history)) if served and reviewer else None
+        with _timed_refresh(repos, refresh_every, after):
+            if on_listening is not None:
+                on_listening()
+            server.run(sockets=[sock])
 
 
 def check(repos: Repos, static_dir: Path, served: Served | None = None) -> dict[str, int]:

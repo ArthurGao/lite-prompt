@@ -55,6 +55,25 @@ on arm64; nothing here is published to a registry.
 Rotating: change the password hash or the proxy secret in `.env`, then `docker compose up -d` (both
 services read them at start). A token that may have leaked: revoke it on GitHub first, then replace it.
 
+## Model review through llm-gateway (P7b, design §18.3)
+
+Optional: uncertain prompts in code are reviewed by a model. With an API backend, set `[review]` in
+`lite-prompt.toml` (see the example) and the key's variable in `.env`; nothing else. With the host's
+**llm-gateway** (the demo VM; the owner's subscription — only the owner's pushes cause reviews, and the
+gateway's own daily limits still apply):
+
+1. `[review]` in `lite-prompt.toml` with backend `gateway` and `api_key_env = "LITE_PROMPT_GATEWAY_TOKEN"`
+   (the gateway's default address, `127.0.0.1:8787`, is right).
+2. In `.env`: `COMPOSE_FILE=compose.yaml:compose.gateway.yaml` and `LITE_PROMPT_GATEWAY_TOKEN=` the
+   gateway's token (`LLMGW_TOKEN` in `~/.config/llmgw/env`). The overlay puts both services on the host's
+   network: the app listens on `127.0.0.1:8780` and reaches the gateway on loopback; Caddy keeps 80 / 443.
+   `docker compose down && docker compose up -d --wait` switches the network mode.
+3. `systemctl --user enable --now llmgw`; check: `curl -s http://127.0.0.1:8787/healthz`.
+
+Switching off: `systemctl --user disable --now llmgw`; then either remove `[review]` (or leave it: failed
+calls keep candidates "uncertain"), and `claude auth logout` before anyone else uses the host
+(`KB/global/accounts/oracle-vm/`). Dropping the overlay from `COMPOSE_FILE` returns to the bridge network.
+
 ## Rehearsal on the dev machine
 
 From the repository root, with an env file and config outside the repository (`DOMAIN=localhost` gives

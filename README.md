@@ -5,7 +5,8 @@ prompt files, shows each prompt's versions (one per change that reached the main
 compares any two versions with word-level highlights (Chinese-aware), template-variable changes and a token
 estimate.
 
-It never writes to your repository and never calls a model.
+It never writes to your repository. Optionally (`[review]` in the deploy config) a model reviews the
+strings it is unsure about — through an API key or the owner's llm-gateway, cached forever, with a daily cap.
 
 ```
 liteprompt view ArthurGao/lite-rag   # cloned into ~/.cache/lite-prompt

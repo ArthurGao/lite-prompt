@@ -5,7 +5,8 @@ lite-prompt is a **read-only viewer for the AI prompts kept in a git repository*
 written as strings in C# / Python / TS / JS code), reads their history
 from git, and serves a local page that lists prompts, shows each one's versions (one per change that reached the
 main line, with release tags), and diffs any two versions with word-level highlights, template-variable changes and
-a token estimate. It never writes to the user's repository and never calls a model.
+a token estimate. It never writes to the user's repository. Its only model call (P7b, optional) is a review of
+uncertain prompts in code, through lite-model, when an index is built — never because of a visitor's request alone.
 
 This file is the shared guide for every coding agent (a local, untracked `CLAUDE.md` may import it). `backend/` and `frontend/` each have
 their own guide that adds folder-specific rules.
@@ -43,8 +44,10 @@ If a change must contradict the design, update the design in the same change and
 served mode, split deployment; live as a public demo — page `https://lite-prompt.vercel.app`, API on the
 `cairn-demo` Oracle VM (`~/lite-prompt/deploy`, own Caddy; design §15 stage records, §17.6). **P7a done
 (2026-12-07)**: prompts written as strings in C# / Python / TS / JS code are found, listed with file, line and symbol,
-and get versions and diffs (design §18). Next: P7b model review of uncertain candidates, P7c demo data and deploy;
-P6 home page, merge expansion, polish and release.
+and get versions and diffs (design §18). **P7b / P7c done (2026-12-07)**: uncertain candidates reviewed by a
+model through lite-model (`[review]`; the demo uses the VM's llm-gateway over the host network,
+`deploy/compose.gateway.yaml`); the demo repo carries prompts in a C# service and a TS add-in. Next: P6 home page,
+merge expansion, polish and release.
 
 ## Rules
 

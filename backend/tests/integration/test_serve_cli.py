@@ -3,8 +3,11 @@ through `--check` (a free loopback port, two requests, stop): if a refusal regre
 fails instead of serving."""
 
 import logging
+import subprocess
+import sys
 import time
 from pathlib import Path
+from typing import Any
 
 import pytest
 from typer.main import get_command
@@ -13,6 +16,7 @@ from typer.testing import CliRunner
 from lite_prompt.cli import app
 from lite_prompt.deploy_config import DeployConfig
 from lite_prompt.errors import SourceError
+from lite_prompt.review import Reviewer, build_reviewer
 from lite_prompt.server.run import TimedRefresh, served_settings
 from lite_prompt.sources import Repos
 from tests.remotes import advance, age, clone_dir, settings_for
@@ -188,3 +192,106 @@ def test_timed_refresh_runs_every_interval_until_stopped() -> None:
     thread.join(2)
     assert not thread.is_alive()
     assert refresher.ticks >= 2
+
+
+# The model review's config (design §18.3). Every [review] here forbids the subscription and
+# paid channels, so even a mistake could not reach a model (AGENTS.md rule 8).
+REVIEW_GATEWAY = """
+[review]
+max_calls_per_day = 7
+[review.models]
+backend = "gateway"
+model = "claude-sub"
+forbid_channels = ["subscription", "api"]
+[review.models.backends.gateway]
+type = "gateway"
+api_key_env = "LITE_PROMPT_GATEWAY_TOKEN"
+"""
+REVIEW_LOCAL = """
+[review]
+max_calls_per_day = 7
+[review.models]
+backend = "ollama"
+model = "qwen3:8b"
+forbid_channels = ["subscription", "api"]
+"""
+
+
+def test_serve_refuses_a_review_config_lite_model_refuses(
+    tmp_path: Path, static: Path, remote_env: object, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("LITE_PROMPT_PROXY_SECRET", PROXY)
+    monkeypatch.delenv("LITE_PROMPT_GATEWAY_TOKEN", raising=False)
+    code, output = serve_check(tmp_path, static, SERVED + REVIEW_GATEWAY)
+    assert code == 2
+    assert "the [review] model config cannot be used" in output
+    assert "set LITE_PROMPT_GATEWAY_TOKEN" in output
+    assert not (tmp_path / "cache").exists()  # refused before cloning anything
+
+
+def test_view_refuses_a_bad_review_config(tmp_path: Path, static: Path) -> None:
+    text = '[[repos]]\nsource = "owner/lite-rag"\n' + REVIEW_LOCAL.replace("ollama", "olama", 1)
+    result = runner.invoke(
+        app, ["view", "--config", config(tmp_path, text), "--check", "--static", str(static)]
+    )
+    assert result.exit_code == 2
+    assert "unknown backend 'olama'" in result.output
+
+
+def test_serve_builds_the_reviewer_under_the_cache_dir(
+    tmp_path: Path, static: Path, remote_env: object, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from lite_prompt import cli
+
+    monkeypatch.setenv("LITE_PROMPT_PROXY_SECRET", PROXY)
+    built: list[Reviewer] = []
+
+    def recording(*args: Any, **kwargs: Any) -> Reviewer:
+        built.append(build_reviewer(*args, **kwargs))
+        return built[-1]
+
+    monkeypatch.setattr(cli, "build_reviewer", recording)
+    code, output = serve_check(tmp_path, static, SERVED + REVIEW_LOCAL)
+    assert code == 0, output
+    [reviewer] = built
+    assert reviewer.model_id == "ollama:qwen3:8b"
+    assert reviewer._budget.limit == 7
+    assert reviewer._budget.path == tmp_path / "cache" / "reviews" / "budget.json"
+
+
+def test_no_review_config_imports_no_lite_model(tmp_path: Path) -> None:
+    """`liteprompt view` starts as fast as before without `[review]` (design §18.3)."""
+    path = config(tmp_path, '[[repos]]\nsource = "o/r"\n')
+    code = (
+        "import sys; from pathlib import Path; import lite_prompt.cli as cli; "
+        f"assert cli._reviewer(cli.load_config(Path({path!r}))) is None; "
+        "assert not [m for m in sys.modules if m.startswith(('lite_model', 'openai'))]"
+    )
+    run = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=60)
+    assert run.returncode == 0, run.stderr
+
+
+def test_the_timed_refresh_runs_its_after_pass_at_start_and_after_each_tick() -> None:
+    """Served mode's review pass (design §18.3) runs when the refresh thread starts — long before
+    the first timed fetch — then after each one; an error in it does not stop the refresh."""
+    import threading
+
+    calls: list[str] = []
+    ran = threading.Event()
+
+    def after() -> None:
+        calls.append("pass")
+        ran.set()
+        raise RuntimeError("a failing pass must not stop the refresh")
+
+    refresher = TimedRefresh(Repos(), every=3600, after=after)
+    refresher.start()
+    try:
+        assert ran.wait(5)  # at start: the first tick is an hour away
+    finally:
+        refresher.stop()
+    assert calls == ["pass"]
+    ticked = TimedRefresh(Repos(), every=3600, after=after)
+    ticked.tick()
+    ticked._after()  # after a tick, as _run does; the error is logged, not raised
+    assert calls == ["pass", "pass"]

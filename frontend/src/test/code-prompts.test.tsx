@@ -7,7 +7,9 @@ import {
   CODE_ID,
   CODE_ID_2,
   CODE_PATH,
+  MODEL_ID,
   PATH,
+  PENDING_ID,
   PY_ID,
   PY_PATH,
   REPO_ID,
@@ -19,6 +21,7 @@ import {
   diff,
   mixedPrompts,
   repo,
+  reviewedPrompts,
   versions,
 } from '@/test/fixtures'
 import { type ApiHandler, mockApi, renderApp } from '@/test/render'
@@ -32,6 +35,8 @@ const CODE_FILES: Record<string, string> = {
   [CODE_ID_2]: CODE_PATH,
   [UNCERTAIN_ID]: CODE_PATH,
   [PY_ID]: PY_PATH,
+  [MODEL_ID]: CODE_PATH,
+  [PENDING_ID]: CODE_PATH,
 }
 
 /** The fixture API over a repo with prompt files and code prompts; `path` params carry ids. */
@@ -348,5 +353,58 @@ describe('ids in the hash URL', () => {
     await waitFor(() => expect(search(second.router).path).toBe(PY_ID))
     await screen.findByRole('heading', { name: 'réviseur.SYSTEM_PROMPT' })
     second.unmount()
+  })
+})
+
+describe('the model review of uncertain code prompts (design §18.3)', () => {
+  /** The fixture API over a list with a model-confirmed prompt and one pending review. */
+  const reviewedApi: ApiHandler = (url) =>
+    url.pathname === `/api/repos/${REPO_ID}/prompts` ? { body: reviewedPrompts } : api(url)
+
+  it('lists a model-confirmed prompt as "model", and one pending review as uncertain', async () => {
+    mockApi(reviewedApi)
+    renderApp(`/repos/${REPO_ID}?at=${SHA_NOW}`)
+    const nav = await promptsNav()
+    const group = within(nav).getByRole('list', { name: `Prompts in ${CODE_PATH}` })
+    expect(within(group).getAllByRole('link').map((a) => a.textContent)).toEqual([
+      'BuildPrompt.systemPromptL420.86static',
+      'Review.reviewPromptL1500.50model',
+    ])
+    const model = within(group).getByTitle('confirmed by a model review')
+    expect(model.textContent).toBe('model')
+    expect(model.className).not.toContain('text-warn-text')
+    // pending: still uncertain, so behind the toggle like any other uncertain prompt
+    fireEvent.click(within(nav).getByRole('button', { name: 'Show uncertain (1)' }))
+    const pending = await within(nav).findByTitle('Ppm.DraftService.Notes.notePrompt')
+    expect(pending).toHaveAttribute('data-detected', 'uncertain')
+    expect(pending.textContent).toBe('Notes.notePromptL1600.50uncertain')
+  })
+
+  it("shows the model's verdict as a reason chip next to the static ones", async () => {
+    mockApi(reviewedApi)
+    renderApp(`/repos/${REPO_ID}?at=${SHA_NOW}&path=${encodeURIComponent(MODEL_ID)}`)
+    const pane = await screen.findByRole('region', { name: 'Version' })
+    await within(pane).findByRole('heading', { name: 'Ppm.DraftService.Review.reviewPrompt' })
+    const place = within(pane).getByTestId('code-place')
+    expect(within(place).getByText('model')).toHaveAttribute('title', 'confirmed by a model review')
+    const reasons = within(pane).getByRole('list', { name: 'Reasons' })
+    expect(within(reasons).getAllByRole('listitem').map((li) => li.textContent)).toEqual([
+      'name: reviewPrompt',
+      'model: user — Asks a model to review a draft.',
+    ])
+  })
+
+  it('shows "review pending" on a candidate the model has not answered yet', async () => {
+    mockApi(reviewedApi)
+    renderApp(`/repos/${REPO_ID}?at=${SHA_NOW}&path=${encodeURIComponent(PENDING_ID)}`)
+    const pane = await screen.findByRole('region', { name: 'Version' })
+    await within(pane).findByRole('heading', { name: 'Ppm.DraftService.Notes.notePrompt' })
+    const label = within(within(pane).getByTestId('code-place')).getByText('uncertain')
+    expect(label.className).toContain('text-warn-text')
+    const reasons = within(pane).getByRole('list', { name: 'Reasons' })
+    expect(within(reasons).getAllByRole('listitem').map((li) => li.textContent)).toEqual([
+      'name: notePrompt',
+      'model: review pending',
+    ])
   })
 })

@@ -22,6 +22,9 @@ dependencies = [
     # run time; 0.x ships them in the wheel (linux/arm64 and macOS arm64 included), so tests and
     # the served image never touch the network for a parser.
     "tree-sitter-language-pack>=0.9,<1",
+    # The model review of uncertain prompts in code (design §18.3): every model call goes through
+    # lite-model roles. A release wheel, pinned in [tool.uv.sources] like the other hosts.
+    "lite-model[anthropic]",
 ]
 
 [project.scripts]
@@ -33,6 +36,9 @@ dev = [
     "ruff==0.17.5",
     "mypy==2.4.1",
 ]
+
+[tool.uv.sources]
+lite-model = { url = "https://github.com/ArthurGao/lite-model/releases/download/v0.8.0/lite_model-0.8.0-py3-none-any.whl" }
 
 [build-system]
 requires = ["hatchling==1.33.0"]

@@ -23,6 +23,7 @@ from lite_prompt.contracts import (
 )
 from lite_prompt.errors import LitePromptError, validation_problems
 from lite_prompt.history import History
+from lite_prompt.review import Reviewer
 from lite_prompt.server.guard import Guard, Served, error_body
 from lite_prompt.sources import Repos
 from lite_prompt.tokens import Counter
@@ -46,10 +47,14 @@ def create_app(
     served: Served | None = None,
     counter: Counter | None = None,
     scanner: Scanner | None = None,
+    reviewer: Reviewer | None = None,
+    review_on_build: bool = True,
 ) -> FastAPI:
     """`served`: served mode's guard settings (design §17.3); None for local mode. `counter`:
     the token estimate (design §11); default tiktoken's o200k_base. `scanner`: finds prompts in
-    source files (design §18.1); default the tree-sitter scanner."""
+    source files (design §18.1); default the tree-sitter scanner. `reviewer`: the model review of
+    uncertain prompts in code (§18.3); None: no review. `review_on_build`: index building submits
+    to it (local mode); served mode passes False and submits from the background pass only."""
     app = FastAPI(
         title="lite-prompt",
         version=__version__,
@@ -95,7 +100,13 @@ def create_app(
     # History routes (design §12). `at` is a snapshot sha this process resolved; `path` / `rev` are
     # checked against the allow-list (§13) before any git call. A `path` is a prompt's id: a
     # prompt file's path, or `path#symbol[@n]` for a prompt in code (§18.4; `#` URL-encoded).
-    history = History(counter or tokens.default_counter(), scanner=scanner)
+    history = History(
+        counter or tokens.default_counter(),
+        scanner=scanner,
+        reviewer=reviewer,
+        review_on_build=review_on_build,
+    )
+    app.state.history = history
 
     @app.get("/api/repos/{repo_id}/prompts", response_model=PromptList)
     def listPrompts(repo_id: str, at: str) -> PromptList:

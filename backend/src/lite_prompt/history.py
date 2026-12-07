@@ -9,6 +9,12 @@ Prompts in code (design §18.4) ride on the same index: the source files the `[c
 are scanned at the snapshot, each candidate gets an id (`path#symbol[@n]`) and a verdict, and a
 listed one's versions are its file's versions at which its text changed. Scans are cached by
 (path, blob) for every snapshot and repo, so a blob is read and scanned once.
+
+The model review (design §18.3): a snapshot's index, when it is built, prepares its uncertain
+prompts in code for the reviewer. In local mode (the owner's own viewer) the build submits them;
+in served mode only `request_reviews` does, called by the background pass (start-up and each timed
+refresh), so no visitor's request ever starts a model call. Requests only look verdicts up when a
+list is built, so a verdict that lands later shows without rebuilding the index.
 """
 
 import hashlib
@@ -55,6 +61,7 @@ from lite_prompt.diff import diff_texts
 from lite_prompt.discovery import Discovered, discover
 from lite_prompt.errors import NotFound, NotText, TooLarge
 from lite_prompt.git import Git, LogCommit, TagRef, WorktreeState
+from lite_prompt.review import Reviewer, ReviewItem, review_item, source_lines
 from lite_prompt.sources import Snapshot
 from lite_prompt.tokens import Counter
 
@@ -68,6 +75,7 @@ CACHE_SNAPSHOTS = 8
 CACHE_SCAN_CHARS = 64 * 1024 * 1024  # candidate text kept in the scan cache, all files together
 CONTEXT_LINES = 10  # code shown above and below a prompt found in code (design §18.5)
 CONFIRMED = "config: confirmed in .lite-prompt.toml"
+REVIEW_PENDING = "model: review pending"
 
 
 @dataclass(frozen=True)
@@ -275,6 +283,8 @@ class _Indexed:
     histories: dict[str, PromptHistory]  # by id at the snapshot (a prompt file's id: its path)
     by_rev: dict[tuple[str, str], VersionRecord]  # (id at that version, sha)
     code: dict[str, CodePrompt] = field(default_factory=dict)  # by id at the snapshot
+    # the uncertain prompts in code as the model review sees them, by id; empty without a reviewer
+    reviews: dict[str, ReviewItem] = field(default_factory=dict)
 
 
 def _follow(candidates: Keyed, key: Key, newer: str | None) -> tuple[Key, Candidate] | None:
@@ -423,6 +433,31 @@ def _index(snapshot: Snapshot, scans: Scans) -> _Indexed:
     return _Indexed(discovered, histories, by_rev, found)
 
 
+def _review_items(
+    git: Git, discovered: Discovered, found: dict[str, CodePrompt]
+) -> dict[str, ReviewItem]:
+    """What the model review is shown of each uncertain prompt in code (design §18.3): its text
+    and the code around it, from its file at the snapshot (one batch read). The repo's `confirm`
+    / `ignore` lists settled theirs already: they are never uncertain. Their files are read
+    once more (the scan cache keeps candidates, not sources)."""
+    uncertain = {pid: c for pid, c in sorted(found.items()) if c.detected_by == "uncertain"}
+    if not uncertain:
+        return {}
+    blobs = {f.path: f.blob for f in discovered.code_files}
+    raw = git.read_blobs({blobs[c.file] for c in uncertain.values()}, MAX_READ)
+    items: dict[str, ReviewItem] = {}
+    for pid, c in uncertain.items():
+        source = raw[blobs[c.file]] or b""  # a scanned file is under the read limit
+        candidate = c.candidate
+        items[pid] = review_item(
+            candidate.text,
+            source.decode("utf-8", "replace"),
+            candidate.line_start,
+            candidate.line_end,
+        )
+    return items
+
+
 def _code_prompts(
     scans: Scans, git: Git, discovered: Discovered, taken: set[str]
 ) -> dict[str, CodePrompt]:
@@ -498,12 +533,17 @@ class History:
         counter: Counter,
         *,
         scanner: Scanner | None = None,
+        reviewer: Reviewer | None = None,
+        review_on_build: bool = True,
         cache_size: int = CACHE_SNAPSHOTS,
     ) -> None:
         """`counter`: the token estimate for content and diffs (design §11). `scanner`: finds
-        prompts in source files (design §18.1); default the tree-sitter scanner."""
+        prompts in source files (design §18.1); default the tree-sitter scanner. `reviewer`: the
+        model review of uncertain prompts in code (§18.3); None lists them as "uncertain"."""
         self._counter = counter
         self._scans = Scans(scanner or DefaultScanner())
+        self._reviewer = reviewer
+        self._review_on_build = review_on_build  # False in served mode (see the module's doc)
         self._cache: OrderedDict[tuple[Path, str, str], _Indexed] = OrderedDict()
         self._cache_size = cache_size
         self._lock = threading.Lock()  # guards the cache and the per-key build locks only
@@ -511,7 +551,8 @@ class History:
 
     def _indexed(self, snapshot: Snapshot) -> _Indexed:
         """The index of a snapshot (and its tag state), built once: a second request for the same
-        key waits for that build; requests for other repos or snapshots never wait on it."""
+        key waits for that build; requests for other repos or snapshots never wait on it. A build
+        prepares the model review's items and submits them when `review_on_build` (§18.3)."""
         key = (snapshot.root, snapshot.sha, snapshot.git.tags_fingerprint())
         with self._lock:
             hit = self._cache.get(key)
@@ -525,12 +566,22 @@ class History:
             if hit is not None:
                 return hit
             built = _index(snapshot, self._scans)
+            if self._reviewer is not None:
+                built.reviews = _review_items(snapshot.git, built.discovered, built.code)
+                if self._review_on_build:
+                    self._reviewer.submit(built.reviews.values())
             with self._lock:
                 self._cache[key] = built
                 while len(self._cache) > self._cache_size:
                     self._cache.popitem(last=False)
                 self._building.pop(key, None)
             return built
+
+    def request_reviews(self, snapshot: Snapshot) -> None:
+        """Submit the snapshot's uncertain prompts in code for review (served mode's background
+        pass; reviewed ones are skipped by the reviewer's store)."""
+        if self._reviewer is not None:
+            self._reviewer.submit(self._indexed(snapshot).reviews.values())
 
     @staticmethod
     def _worktree(snapshot: Snapshot, paths: list[str]) -> dict[str, WorktreeState]:
@@ -616,8 +667,9 @@ class History:
         changed = {p: s for p, s in states.items() if p in files}
         changed |= self._code_worktree(snapshot, indexed, list(indexed.code), states)
         rows = [
-            self._summary(pid, h, indexed.code.get(pid), pid in changed)
+            row
             for pid, h in indexed.histories.items()
+            if (row := self._summary(pid, h, indexed, pid in changed)) is not None
         ]
         rows.sort(key=lambda r: (r.path, r.kind != "file", r.line or 0, r.id))
         return PromptList(
@@ -627,10 +679,12 @@ class History:
             config_error=indexed.discovered.config_error,
         )
 
-    @staticmethod
     def _summary(
-        pid: str, h: PromptHistory, code: CodePrompt | None, modified: bool
-    ) -> PromptSummary:
+        self, pid: str, h: PromptHistory, indexed: _Indexed, modified: bool
+    ) -> PromptSummary | None:
+        """A prompt's row; None for a candidate the model review said is not a prompt (it is
+        not listed, though its id stays valid at this snapshot, as any scanned candidate's)."""
+        code = indexed.code.get(pid)
         summary = PromptSummary(
             path=h.path,
             id=pid,
@@ -643,16 +697,28 @@ class History:
             return summary
         c = code.candidate
         reasons = list(code.scored.reasons)
+        detected_by: DetectedBy | Literal["model"] = code.detected_by
         if code.detected_by == "config":
             reasons.append(CONFIRMED)
+        item = indexed.reviews.get(pid)  # none without a reviewer
+        if item is not None and self._reviewer is not None:  # never calls: looks up, at most
+            verdict = self._reviewer.lookup(item)
+            if verdict is None:
+                if self._reviewer.pending(item):
+                    reasons.append(REVIEW_PENDING)
+            elif not verdict.is_prompt:
+                return None
+            else:
+                detected_by = "model"
+                reasons.append(f"model: {verdict.kind} — {verdict.reason}")
         return summary.model_copy(
             update={
                 "kind": "code",
                 "language": c.language,
                 "symbol": c.symbol,
                 "line": c.line_start,
-                "confidence": code.scored.value,
-                "detected_by": code.detected_by,
+                "confidence": code.scored.value,  # the static score, whatever the review said
+                "detected_by": detected_by,
                 "reasons": reasons,
             }
         )
@@ -806,9 +872,7 @@ def _worktree_name(raw: bytes) -> str:
 def code_context(source: str, first: int, last: int) -> CodeContext:
     """The lines of `source` around a string on lines `first`..`last` (1-based), up to
     CONTEXT_LINES above and below (design §18.5)."""
-    lines = [line.removesuffix("\r") for line in source.split("\n")]
-    if lines and lines[-1] == "" and source.endswith("\n"):
-        lines.pop()
+    lines = source_lines(source)
     start = max(1, first - CONTEXT_LINES)
     end = min(len(lines), last + CONTEXT_LINES)
     return CodeContext(

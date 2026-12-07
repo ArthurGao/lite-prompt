@@ -18,3 +18,31 @@ source = "ArthurGao/lite-rag"   # owner/repo on GitHub; lower-cased into one can
 
 # [[repos]]
 # source = "ArthurGao/lite-mem"
+
+# Model review of uncertain prompts in code (design §18.3): strings whose static score sits
+# between the bands go to a model through lite-model's role `prompt.review`. Only indexing a new
+# snapshot (new commits) asks for a review, never a visitor; verdicts are cached for ever under
+# the cache dir (reviews/). Without this table there is no review and no model client.
+# `models` is a lite-model ModelsConfig. Keys come from the environment (api_key_env names the
+# variable, set in .env), never from this file.
+#
+# The demo: the owner's llm-gateway at its default address (http://127.0.0.1:8787/v1, the
+# container runs with host networking); the gateway's client token in LITE_PROMPT_GATEWAY_TOKEN.
+# [review]
+# max_calls_per_day = 200
+# [review.models]
+# backend = "gateway"
+# model = "claude-sub"
+# [review.models.backends.gateway]
+# type = "gateway"
+# api_key_env = "LITE_PROMPT_GATEWAY_TOKEN"
+#
+# Or an API backend in place of the gateway's [review.models] block above. Anthropic needs an
+# output limit; for OpenAI use backend / type "openai" and api_key_env = "OPENAI_API_KEY".
+# [review.models]
+# backend = "anthropic"
+# model = "MODEL-ID"              # the vendor's model id
+# max_output_tokens = 400
+# [review.models.backends.anthropic]
+# type = "anthropic"
+# api_key_env = "ANTHROPIC_API_KEY"

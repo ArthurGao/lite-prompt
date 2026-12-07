@@ -89,6 +89,11 @@ def check_ref(ref: str) -> str:
     return ref
 
 
+def cache_root() -> Path:
+    """lite-prompt's cache root: `LITE_PROMPT_CACHE_DIR`, or ~/.cache/lite-prompt."""
+    return Path(os.environ.get("LITE_PROMPT_CACHE_DIR") or Path.home() / ".cache" / "lite-prompt")
+
+
 @dataclass(frozen=True)
 class GitHubSettings:
     """Read from the environment at start, never from a request (design §13.3).
@@ -102,12 +107,9 @@ class GitHubSettings:
 
     @classmethod
     def from_env(cls) -> "GitHubSettings":
-        cache = os.environ.get("LITE_PROMPT_CACHE_DIR") or str(
-            Path.home() / ".cache" / "lite-prompt"
-        )
         base = os.environ.get("LITE_PROMPT_GITHUB_BASE") or GITHUB
         return cls(
-            cache_dir=Path(cache),
+            cache_dir=cache_root(),
             base=base.rstrip("/"),
             token=os.environ.get("LITE_PROMPT_GITHUB_TOKEN", ""),
         )

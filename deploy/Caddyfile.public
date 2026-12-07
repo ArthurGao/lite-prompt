@@ -15,7 +15,7 @@
 		-Server
 	}
 
-	reverse_proxy lite-prompt:8780 {
+	reverse_proxy {$UPSTREAM:lite-prompt:8780} {
 		header_up X-Lite-Prompt-Proxy {$LITE_PROMPT_PROXY_SECRET}
 	}
 }
