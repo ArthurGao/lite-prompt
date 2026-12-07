@@ -1,7 +1,7 @@
 import type { Content } from '@/client/types.gen'
 import { LineNo } from '@/components/DiffView'
 import { Notice } from '@/components/ui'
-import { errorCode, errorMessage } from '@/lib/errors'
+import { byCode, errorCode, errorMessage } from '@/lib/errors'
 
 /** The text split for display; a final newline ends the last line rather than opening another. */
 export function textLines(text: string): string[] {
@@ -91,7 +91,7 @@ const UNREADABLE: Record<string, string> = {
  */
 export function ContentError({ error }: { error: unknown }) {
   const code = errorCode(error)
-  const known = code ? UNREADABLE[code] : undefined
+  const known = byCode(UNREADABLE, code)
   if (known) {
     return (
       <p

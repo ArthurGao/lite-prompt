@@ -13,12 +13,13 @@ import re
 import signal
 import subprocess
 import threading
-from collections.abc import Iterable, Mapping
+import time
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import IO, Literal, NamedTuple
 
-from lite_prompt.errors import GitError, GitMissing, GitTimeout
+from lite_prompt.errors import GitError, GitMissing, GitTimeout, RepoTooLarge
 
 log = logging.getLogger(__name__)
 
@@ -28,6 +29,8 @@ GIT_ENV = {
     "GIT_ALLOW_PROTOCOL": "https",
 }
 PREFIX = ("--no-pager", "-c", "core.quotepath=off", "-c", "core.fsmonitor=false")
+MAX_TREE_BYTES = 64 * 1024 * 1024  # `ls-tree -r` output read at most (about 600 000 entries)
+WATCH_EVERY = 0.25  # seconds between a long call's `watch` checks (a clone's size, §19.2)
 BATCH_FETCH_TIMEOUT = 300.0  # one fetch of a cache clone's missing blobs (design §6, §18.1)
 # `git rev-parse --local-env-vars` (2.55): variables that select another repository or inject
 # configuration. Dropped from the launching environment (a git hook, a script may set them);
@@ -224,46 +227,86 @@ class Git:
         return git_environment() | self.env
 
     def _run(
-        self, args: tuple[str, ...], stdin: str | None = None
+        self,
+        args: tuple[str, ...],
+        stdin: str | None = None,
+        watch: Callable[[], None] | None = None,
     ) -> subprocess.CompletedProcess[str]:
+        """In its own process group: a timeout stops git and everything it started (a clone's
+        transport and index-pack), so nothing keeps writing into a directory the caller then
+        removes (design §19.2). `watch` runs every WATCH_EVERY seconds while git does; if it
+        raises, git is stopped the same way and the exception propagates."""
         try:
-            return subprocess.run(
+            proc = subprocess.Popen(
                 self._argv(args),
                 cwd=self.cwd,
                 env=self._env(),
-                capture_output=True,
+                stdin=subprocess.PIPE if stdin is not None else subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
                 text=True,
                 encoding="utf-8",
                 errors="replace",
-                input=stdin,
-                timeout=self.timeout,
-                check=False,
+                start_new_session=True,
             )
         except FileNotFoundError as exc:
             raise GitMissing(f"git executable not found: {self.executable}") from exc
-        except subprocess.TimeoutExpired as exc:
-            raise GitTimeout(f"git {_command(args)} timed out") from exc
+        deadline = time.monotonic() + self.timeout
+        with proc:
+            while True:
+                left = deadline - time.monotonic()
+                try:
+                    out, err = proc.communicate(
+                        stdin, timeout=min(left, WATCH_EVERY) if watch else left
+                    )
+                    break
+                except subprocess.TimeoutExpired as exc:
+                    stdin = None  # sent with the first call; a retry must not send it again
+                    try:
+                        if time.monotonic() >= deadline:
+                            raise GitTimeout(f"git {_command(args)} timed out") from exc
+                        if watch is not None:
+                            watch()
+                    except BaseException:
+                        _kill_group(proc)
+                        proc.communicate()
+                        raise
+        return subprocess.CompletedProcess(proc.args, proc.returncode, out, err)
 
     def _output(
-        self, args: tuple[str, ...], *, absent_ok: bool, stdin: str | None = None
+        self,
+        args: tuple[str, ...],
+        *,
+        absent_ok: bool,
+        stdin: str | None = None,
+        watch: Callable[[], None] | None = None,
     ) -> str | None:
-        done = self._run(args, stdin)
+        done = self._run(args, stdin, watch)
         if done.returncode == 0:
             return done.stdout
         if absent_ok and done.returncode == ABSENT:
             return None
         raise GitError(f"git {_command(args)} failed (exit {done.returncode})", done.stderr)
 
-    def run(self, *args: str, stdin: str | None = None) -> str:
-        """stdout of `git <args>`; GitError (with stderr) on a non-zero exit."""
-        out = self._output(args, absent_ok=False, stdin=stdin)
+    def run(
+        self, *args: str, stdin: str | None = None, watch: Callable[[], None] | None = None
+    ) -> str:
+        """stdout of `git <args>`; GitError (with stderr) on a non-zero exit. `watch`: see
+        `_run`."""
+        out = self._output(args, absent_ok=False, stdin=stdin, watch=watch)
         assert out is not None
         return out
 
     def ls_tree(self, sha: str) -> list[TreeEntry]:
         """Every file at `sha`: mode, type and object name only — no sizes, so no blob is read
         (design §7; `--long` would fetch every blob on a partial clone)."""
-        return parse_ls_tree(self.run("ls-tree", "-r", "-z", "--full-tree", _sha(sha)))
+        out = self._read_limited(("ls-tree", "-r", "-z", "--full-tree", _sha(sha)), MAX_TREE_BYTES)
+        if out is None:  # read up to the cap, never held whole (Codex P8)
+            raise RepoTooLarge(
+                f"this repository has too many files to list (its file list is over "
+                f"{MAX_TREE_BYTES // (1024 * 1024)} MB)"
+            )
+        return parse_ls_tree(out.decode("utf-8", "replace"))
 
     def main_line(self, sha: str) -> list[LogCommit]:
         """The first-parent chain from `sha`, newest first, each commit with its diff against its
@@ -325,7 +368,11 @@ class Git:
     def read_blob(self, sha: str, limit: int) -> bytes | None:
         """The blob's bytes, or None when it is larger than `limit` (only `limit + 1` bytes are
         ever read; git is stopped there)."""
-        args = ("cat-file", "blob", _sha(sha))
+        return self._read_limited(("cat-file", "blob", _sha(sha)), limit)
+
+    def _read_limited(self, args: tuple[str, ...], limit: int) -> bytes | None:
+        """stdout of `git <args>`, or None when it is longer than `limit` (only `limit + 1` bytes
+        are ever read; git is stopped there)."""
         try:
             proc = subprocess.Popen(
                 self._argv(args),
@@ -392,10 +439,7 @@ class Git:
         stdin, stdout = proc.stdin, proc.stdout
 
         def stop() -> None:
-            try:
-                os.killpg(proc.pid, signal.SIGKILL)
-            except OSError:  # the group is gone (macOS: EPERM once only zombies are left)
-                proc.kill()
+            _kill_group(proc)
 
         def feed() -> None:
             try:
@@ -543,6 +587,14 @@ def _lines(out: str) -> list[str]:
     """Newline-separated output (not `splitlines`, which also splits on \\x1c-\\x1e, \\x85 …)."""
     lines = out.split("\n")
     return lines[:-1] if lines and lines[-1] == "" else lines
+
+
+def _kill_group(proc: "subprocess.Popen[str] | subprocess.Popen[bytes]") -> None:
+    """SIGKILL a process started with `start_new_session` and everything it started."""
+    try:
+        os.killpg(proc.pid, signal.SIGKILL)
+    except OSError:  # the group is gone (macOS: EPERM once only zombies are left)
+        proc.kill()
 
 
 def _command(args: tuple[str, ...]) -> str:

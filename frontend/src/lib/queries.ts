@@ -1,7 +1,33 @@
 import { queryOptions } from '@tanstack/react-query'
-import { getContent, getDiff, getRepo, listPrompts, listVersions } from '@/client/sdk.gen'
+import {
+  getContent,
+  getDiff,
+  getInfo,
+  getRepo,
+  listPrompts,
+  listRepos,
+  listVersions,
+} from '@/client/sdk.gen'
 
 /** Query factories over the generated client; every history call names its snapshot (`at`). */
+
+/** What the home page may offer (design §19.1); fixed for the server process's lifetime. */
+export function infoQuery() {
+  return queryOptions({
+    queryKey: ['info'],
+    queryFn: async () => (await getInfo({ throwOnError: true })).data,
+    staleTime: Infinity,
+  })
+}
+
+/** The repos on the home page: pinned first, then the recently opened (design §19.1). */
+export function reposQuery() {
+  return queryOptions({
+    queryKey: ['repos'],
+    queryFn: async () => (await listRepos({ throwOnError: true })).data,
+  })
+}
+
 export function repoQuery(repoId: string) {
   return queryOptions({
     queryKey: ['repo', repoId],

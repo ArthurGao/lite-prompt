@@ -23,6 +23,7 @@ from lite_prompt.review import Reviewer, build_reviewer
 from lite_prompt.server import run as server_run
 from lite_prompt.server.guard import Served
 from lite_prompt.sources import Repos
+from lite_prompt.visitors import Visitors
 
 app = typer.Typer(name="liteprompt", add_completion=False, no_args_is_help=False)
 
@@ -169,6 +170,10 @@ def serve(
     repos = _repos()
     for entry in settings.repos:
         repos.open_github(entry.source, entry.ref)
+    visitors = None
+    if settings.open.enabled:  # visitors open public GitHub repos (design §19)
+        visitors = Visitors(repos, settings.open)
+        visitors.restore()  # after the configured repos: a configured one is never a visitor's
     static_dir = static or server_run.STATIC_DIR
     if check:
         _check("serve", repos, static_dir, served)
@@ -182,4 +187,5 @@ def serve(
         served=served,
         refresh_every=settings.refresh_minutes * 60,
         reviewer=reviewer,
+        visitors=visitors,
     )

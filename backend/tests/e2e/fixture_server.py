@@ -1,6 +1,7 @@
 """The e2e backend for Playwright (frontend/playwright.config.ts): a scripted git repository under
 --root, its identity in --root/fixture.json (written before the server listens, so a healthy server
-implies the file exists), served with the built frontend on --port."""
+implies the file exists), served with the built frontend on --port. A second repository, not opened
+by the server, is there for the home page's open box (its path: `open_path` in fixture.json)."""
 
 import argparse
 import json
@@ -41,7 +42,12 @@ def build(root: Path) -> Path:
         "prompts/answer.j2", "You answer only from the sources below, {{ title }}.\n语气：简洁。\n"
     )
     sha = builder.commit("feat: address the reader")
-    (root / "fixture.json").write_text(json.dumps({"name": builder.root.name, "sha": sha}))
+    other = RepoBuilder(root / "other-prompts")
+    other.write("prompts/greet.txt", "Greet the reader by name.\n")
+    other.commit("feat: greet prompt")
+    (root / "fixture.json").write_text(
+        json.dumps({"name": builder.root.name, "sha": sha, "open_path": str(other.root)})
+    )
     return builder.root
 
 

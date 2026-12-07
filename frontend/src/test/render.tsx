@@ -15,18 +15,23 @@ import { routeTree } from '@/routeTree.gen'
 /** Origin for the test client: Node's `Request` needs an absolute URL. */
 const ORIGIN = 'http://viewer.test'
 
-type Reply = { status?: number; body: unknown }
+export type Reply = { status?: number; body: unknown }
 export type ApiHandler = (url: URL) => Reply | undefined
+/** An `ApiHandler` that may also read the request (method, body) or hold it open (a Promise). */
+export type RequestHandler = (
+  url: URL,
+  request: Request,
+) => Reply | undefined | Promise<Reply | undefined>
 
 /**
  * Replaces `fetch` — the only boundary mocked — with a router over the API paths. Unknown
  * requests answer 404 in the API's error envelope, so a test never reaches the network.
  */
-export function mockApi(handler: ApiHandler) {
+export function mockApi(handler: RequestHandler) {
   client.setConfig({ baseUrl: ORIGIN })
   const fetchMock = vi.fn(async (input: Request) => {
     const url = new URL(input.url)
-    const reply = handler(url) ?? {
+    const reply = (await handler(url, input)) ?? {
       status: 404,
       body: { error: { code: 'not_found', message: `no fixture for ${url.pathname}` } },
     }
@@ -45,19 +50,20 @@ function queryClient() {
 
 /**
  * The whole app at `url`, on memory history — or on `history` (e.g. the app's hash history over
- * jsdom's `window.location`). Returns the router to read its location.
+ * jsdom's `window.location`). Returns the router to read its location and the query cache.
  */
 export function renderApp(url: string, history?: RouterHistory) {
   const router = createRouter({
     routeTree,
     history: history ?? createMemoryHistory({ initialEntries: [url] }),
   })
+  const cache = queryClient()
   const view = render(
-    <QueryClientProvider client={queryClient()}>
+    <QueryClientProvider client={cache}>
       <RouterProvider router={router} />
     </QueryClientProvider>,
   )
-  return { router, ...view }
+  return { router, queryClient: cache, ...view }
 }
 
 /** One component that renders `Link`s, inside a minimal router. */

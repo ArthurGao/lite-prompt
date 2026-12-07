@@ -46,8 +46,10 @@ served mode, split deployment; live as a public demo — page `https://lite-prom
 (2026-12-07)**: prompts written as strings in C# / Python / TS / JS code are found, listed with file, line and symbol,
 and get versions and diffs (design §18). **P7b / P7c done (2026-12-07)**: uncertain candidates reviewed by a
 model through lite-model (`[review]`; the demo uses the VM's llm-gateway over the host network,
-`deploy/compose.gateway.yaml`); the demo repo carries prompts in a C# service and a TS add-in. Next: P6 home page,
-merge expansion, polish and release.
+`deploy/compose.gateway.yaml`); the demo repo carries prompts in a C# service and a TS add-in. **P8 done
+(2026-12-07)**: the home page opens any public GitHub repo (`POST /api/repos`; served mode with `[open] enabled`,
+anonymous clones, the limits of design §19.2, no model review for visitor repos). Next: P6 merge expansion, polish
+and release.
 
 ## Rules
 

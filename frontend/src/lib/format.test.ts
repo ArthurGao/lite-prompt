@@ -1,5 +1,14 @@
 import { describe, expect, it } from 'vitest'
-import { linesSummary, relativeAge, shortSha, versionLabel, versionSha, wordsSummary } from './format'
+import {
+  duration,
+  linesSummary,
+  relativeAge,
+  shortDuration,
+  shortSha,
+  versionLabel,
+  versionSha,
+  wordsSummary,
+} from './format'
 
 describe('shortSha', () => {
   it('keeps the first seven characters', () => {
@@ -45,5 +54,17 @@ describe('diff summary text', () => {
   })
   it('shows words added and removed', () => {
     expect(wordsSummary({ ...zero, words_added: 14, words_removed: 4 })).toBe('+14 −4 words')
+  })
+})
+
+describe('duration', () => {
+  it.each([
+    [120, '2 minutes', '2 min'],
+    [60, '1 minute', '1 min'],
+    [90, '90 seconds', '90 s'],
+    [1, '1 second', '1 s'],
+  ])('%i s reads "%s", short "%s"', (seconds, long, short) => {
+    expect(duration(seconds)).toBe(long)
+    expect(shortDuration(seconds)).toBe(short)
   })
 })

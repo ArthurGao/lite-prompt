@@ -28,6 +28,7 @@ from lite_prompt.review import Reviewer
 from lite_prompt.server.app import create_app
 from lite_prompt.server.guard import MIN_PROXY_SECRET, PROXY_HEADER, Served, is_loopback
 from lite_prompt.sources import Repos
+from lite_prompt.visitors import Visitors
 
 STATIC_DIR = Path(__file__).parent / "static"
 PROXY_SECRET_ENV = "LITE_PROMPT_PROXY_SECRET"
@@ -53,8 +54,9 @@ def served_settings(config: DeployConfig, environ: Mapping[str, str]) -> Served:
 
 
 class TimedRefresh:
-    """Served mode's fetch of every GitHub repo each `every` seconds (design §17.1); a failure
-    is logged and the cached snapshot stays."""
+    """Served mode's fetch of every pinned GitHub repo each `every` seconds (design §17.1; a
+    visitor's repo is fetched only when opened again, §19.2); a failure is logged and the
+    cached snapshot stays."""
 
     def __init__(
         self, repos: Repos, every: float, after: Callable[[], object] | None = None
@@ -96,9 +98,12 @@ class TimedRefresh:
 
 
 def review_pass(repos: Repos, history: History) -> None:
-    """Served mode's model review (design §18.3): each open repo's current snapshot submits its
-    uncertain prompts in code. Run by the timed refresh only, never by a request."""
+    """Served mode's model review (design §18.3): each pinned repo's current snapshot submits
+    its uncertain prompts in code — never a visitor's repo (§19.2: the owner's subscription is
+    not spent on it). Run by the timed refresh only, never by a request."""
     for summary in repos.list():
+        if not summary.pinned:
+            continue
         try:
             detail = repos.get(summary.repo_id)
             history.request_reviews(repos.snapshot(detail.repo_id, detail.sha))
@@ -148,6 +153,7 @@ def _viewer(
     static_dir: Path,
     served: Served | None = None,
     reviewer: Reviewer | None = None,
+    visitors: Visitors | None = None,
 ) -> Iterator[tuple[uvicorn.Server, socket.socket]]:
     """Bound and ready to run. Local mode (`served` None) refuses a non-loopback host before
     binding; served mode binds any host, its guard requiring the proxy secret on every request.
@@ -171,6 +177,7 @@ def _viewer(
             served=served,
             reviewer=reviewer,
             review_on_build=served is None,  # served mode: the background pass submits
+            visitors=visitors,
         )
         yield uvicorn.Server(uvicorn.Config(app, log_level="warning", lifespan="off")), sock
 
@@ -185,12 +192,14 @@ def serve(
     served: Served | None = None,
     refresh_every: float | None = None,
     reviewer: Reviewer | None = None,
+    visitors: Visitors | None = None,
 ) -> None:
     """Run the viewer until interrupted; `on_listening` runs once the socket accepts
     connections (opening the browser earlier could show a refused connection). `refresh_every`
     (seconds) starts the timed refresh of GitHub repos; in served mode with a reviewer it also
-    runs the review pass, at start and after each refresh (design §18.3)."""
-    with _viewer(repos, host, port, static_dir, served, reviewer) as (server, sock):
+    runs the review pass, at start and after each refresh (design §18.3). `visitors`: served
+    mode's open box (design §19)."""
+    with _viewer(repos, host, port, static_dir, served, reviewer, visitors) as (server, sock):
         app = server.config.app
         assert isinstance(app, FastAPI)
         history: History = app.state.history

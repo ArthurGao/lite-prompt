@@ -36,6 +36,9 @@ __all__ = [
 LanguageOf = Callable[[str], Language | None]
 
 REGULAR_MODES = frozenset({"100644", "100755"})  # not a symlink (120000) or submodule (160000)
+# Source files scanned for prompts in code per snapshot, any repo (design §19.2): over it, none
+# is read or scanned and the prompt list says so; prompt files are listed as always.
+MAX_SOURCE_FILES = 5_000
 
 
 @dataclass(frozen=True)
@@ -163,6 +166,13 @@ def discover(
     if overrides:
         base, source = with_overrides(base, overrides), "cli"
     code = select_code_files(entries, base.code, language_of) if language_of else []
+    problems = [error] if error is not None and source != "repo" else []
+    if len(code) > MAX_SOURCE_FILES:
+        problems.append(
+            f"{len(code)} source files match [code], over the limit of {MAX_SOURCE_FILES}: "
+            "prompts in code are not listed (narrow [code] include in .lite-prompt.toml)"
+        )
+        code = []
     return Discovered(
-        select_prompts(entries, base), base, source, error if source != "repo" else None, code
+        select_prompts(entries, base), base, source, "; ".join(problems) or None, code
     )

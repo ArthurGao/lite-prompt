@@ -29,6 +29,7 @@ from lite_prompt.review import Reviewer
 from lite_prompt.server.guard import Guard, Served, error_body
 from lite_prompt.sources import Repos
 from lite_prompt.tokens import Counter
+from lite_prompt.visitors import Visitors
 
 NO_FRONTEND = """<!doctype html><meta charset="utf-8"><title>lite-prompt</title>
 <p>The viewer's page is not built. From <code>backend/</code> run
@@ -38,6 +39,16 @@ without it.</p>"""
 
 def _error(status: int, message: str, code: str) -> Response:
     return Response(error_body(message, code), status_code=status, media_type="application/json")
+
+
+def client_address(request: Request) -> str:
+    """Served mode's client: the last `X-Forwarded-For` entry, the address Caddy saw (the guard
+    let the request in only with the proxy secret, so the proxy set it); else the peer."""
+    forwarded = ",".join(request.headers.getlist("x-forwarded-for")).split(",")
+    last = forwarded[-1].strip()
+    if last:
+        return last
+    return request.client.host if request.client else "unknown"
 
 
 def create_app(
@@ -51,12 +62,15 @@ def create_app(
     scanner: Scanner | None = None,
     reviewer: Reviewer | None = None,
     review_on_build: bool = True,
+    visitors: Visitors | None = None,
 ) -> FastAPI:
     """`served`: served mode's guard settings (design §17.3); None for local mode. `counter`:
     the token estimate (design §11); default tiktoken's o200k_base. `scanner`: finds prompts in
     source files (design §18.1); default the tree-sitter scanner. `reviewer`: the model review of
     uncertain prompts in code (§18.3); None: no review. `review_on_build`: index building submits
-    to it (local mode); served mode passes False and submits from the background pass only."""
+    to it (local mode); served mode passes False and submits from the background pass only.
+    `visitors`: served mode with `[open] enabled` (design §19): visitors open public GitHub
+    repos within its limits; None there: `POST /api/repos` is 405. Ignored in local mode."""
     app = FastAPI(
         title="lite-prompt",
         version=__version__,
@@ -91,14 +105,22 @@ def create_app(
         """What the home page may offer (design §19.1)."""
         if served is None:
             return AppInfo(mode="local", can_open=True, open_kinds=["github", "local"], limits=None)
-        return AppInfo(mode="served", can_open=False, open_kinds=["github"], limits=None)
+        return AppInfo(
+            mode="served",
+            can_open=visitors is not None,
+            open_kinds=["github"],
+            limits=visitors.limits() if visitors is not None else None,
+        )
 
     @app.post("/api/repos", response_model=RepoDetail)
-    def openRepo(body: OpenRequest) -> RepoDetail:
+    def openRepo(body: OpenRequest, request: Request) -> RepoDetail:
         """Open a repo (design §6, §19.1); it is ready when this returns."""
-        if served is not None:
+        # served mode: a public GitHub repo, within the `[open]` limits (design §19.2)
+        if served is None:
+            return repos.open_source(body.source, body.ref)
+        if visitors is None:
             raise OpenDisabled("this viewer shows only its configured repositories")
-        return repos.open_source(body.source, body.ref)
+        return visitors.open(body.source, body.ref, client_address(request))
 
     @app.get("/api/repos", response_model=list[RepoSummary])
     def listRepos() -> list[RepoSummary]:  # the operationId the client uses
@@ -124,17 +146,21 @@ def create_app(
     )
     app.state.history = history
 
+    # Each read holds its repo (`repos.reading`), so a visitor repo is never removed under it.
     @app.get("/api/repos/{repo_id}/prompts", response_model=PromptList)
     def listPrompts(repo_id: str, at: str) -> PromptList:
-        return history.prompts(repos.snapshot(repo_id, at))
+        with repos.reading(repo_id, at) as snapshot:
+            return history.prompts(snapshot)
 
     @app.get("/api/repos/{repo_id}/versions", response_model=VersionList)
     def listVersions(repo_id: str, at: str, path: str) -> VersionList:
-        return history.versions(repos.snapshot(repo_id, at), path)
+        with repos.reading(repo_id, at) as snapshot:
+            return history.versions(snapshot, path)
 
     @app.get("/api/repos/{repo_id}/content", response_model=Content)
     def getContent(repo_id: str, at: str, path: str, rev: str) -> Content:
-        return history.content(repos.snapshot(repo_id, at), path, rev)
+        with repos.reading(repo_id, at) as snapshot:
+            return history.content(snapshot, path, rev)
 
     @app.get("/api/repos/{repo_id}/diff", response_model=Diff)
     def getDiff(
@@ -146,12 +172,13 @@ def create_app(
         right_rev: str,
         context: Annotated[int, Query(ge=-1)] = 3,
     ) -> Diff:
-        return history.diff(
-            repos.snapshot(repo_id, at),
-            Side(path=left_path, rev=left_rev),
-            Side(path=right_path, rev=right_rev),
-            context=context,
-        )
+        with repos.reading(repo_id, at) as snapshot:
+            return history.diff(
+                snapshot,
+                Side(path=left_path, rev=left_rev),
+                Side(path=right_path, rev=right_rev),
+                context=context,
+            )
 
     index = static_dir / "index.html" if static_dir else None
 

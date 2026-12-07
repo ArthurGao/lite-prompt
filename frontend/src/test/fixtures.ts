@@ -1,9 +1,11 @@
 import type {
+  AppInfo,
   Content,
   Diff,
   PromptList,
   PromptSummary,
   RepoDetail,
+  RepoSummary,
   Version,
   VersionList,
 } from '@/client/types.gen'
@@ -358,4 +360,44 @@ export function codeContent(rev: string): Content {
       string_last: 43,
     },
   }
+}
+
+/* The home page (design §19): what the viewer offers, and repos a visitor opened. */
+
+export const localInfo: AppInfo = {
+  mode: 'local',
+  can_open: true,
+  open_kinds: ['github', 'local'],
+  limits: null,
+}
+
+export const servedInfo: AppInfo = {
+  mode: 'served',
+  can_open: true,
+  open_kinds: ['github'],
+  limits: { clone_timeout_s: 120, max_clone_mb: 300, max_repos: 20, opens_per_ip_per_hour: 10 },
+}
+
+export const closedInfo: AppInfo = { mode: 'served', can_open: false, open_kinds: ['github'], limits: null }
+
+export const VISITOR_ID = 'feedc0ffee123456'
+export const VISITOR_SHA = '7777777aaaabbbbccccddddeeeeffff000011112'
+
+export const visitorRepo: RepoDetail = {
+  repo_id: VISITOR_ID,
+  name: 'support-bot',
+  kind: 'github',
+  source: 'example-org/support-bot',
+  ref: 'main',
+  sha: VISITOR_SHA,
+  branch: 'main',
+  pinned: false,
+}
+
+export const otherVisitorRepo: RepoSummary = {
+  ...visitorRepo,
+  repo_id: '0123456789abcdef',
+  name: 'triage-flows',
+  source: 'sample-team/triage-flows',
+  sha: '8888888aaaabbbbccccddddeeeeffff000011112',
 }

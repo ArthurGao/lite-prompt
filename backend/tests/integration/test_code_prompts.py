@@ -585,3 +585,45 @@ def test_large_and_binary_source_files_are_not_scanned(tmp_path: Path) -> None:
         "ok.py#big.SYSTEM_PROMPT"
     ]
     assert scanner.times("big.py") == 0 and scanner.times("bin.py") == 0
+
+
+def cap_repo(root: Path, files: int) -> RepoBuilder:
+    """A prompt file and `files` C# sources, each holding one system prompt."""
+    b = RepoBuilder(root)
+    b.write("prompts/style.md", "Write in plain English.\n")
+    for i in range(files):
+        b.write(f"src/S{i}.cs", source(system(f"{SYSTEM_1} Case {i}.")))
+    b.commit("many sources")
+    return b
+
+
+def test_over_the_scan_cap_no_source_is_read_and_the_list_says_so(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Design §19.2: over MAX_SOURCE_FILES selected source files at a snapshot, prompts in code
+    are skipped (no source read or scanned) and config_error says why; prompt files stay."""
+    from lite_prompt import discovery
+
+    assert discovery.MAX_SOURCE_FILES == 5_000
+    monkeypatch.setattr(discovery, "MAX_SOURCE_FILES", 2)
+    scanner = FakeScanner()
+    api = open_api(cap_repo(tmp_path / "r", 3).root, scanner=scanner)
+    listed = api.get("prompts", at=api.sha())
+    assert [(p["id"], p["kind"]) for p in listed["prompts"]] == [("prompts/style.md", "file")]
+    assert listed["config_error"] == (
+        "3 source files match [code], over the limit of 2: prompts in code are not listed "
+        "(narrow [code] include in .lite-prompt.toml)"
+    )
+    assert scanner.scans == {}
+
+
+def test_at_the_scan_cap_prompts_in_code_are_listed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from lite_prompt import discovery
+
+    monkeypatch.setattr(discovery, "MAX_SOURCE_FILES", 3)
+    api = open_api(cap_repo(tmp_path / "r", 3).root, scanner=FakeScanner())
+    listed = api.get("prompts", at=api.sha())
+    assert sum(p["kind"] == "code" for p in listed["prompts"]) == 3
+    assert listed["config_error"] is None

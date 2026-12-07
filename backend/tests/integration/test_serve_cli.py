@@ -73,6 +73,23 @@ def test_serve_refuses_without_a_proxy_secret(
     assert not (tmp_path / "cache").exists()  # refused before cloning anything
 
 
+def test_serve_with_open_restores_the_visitor_list(
+    tmp_path: Path, static: Path, remote_env: object, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Design §19.2: `[open] enabled` restores the visitor list at start, without network; a
+    clone missing on disk is dropped from it, and a configured repo is never a visitor's."""
+    monkeypatch.setenv("LITE_PROMPT_PROXY_SECRET", PROXY)
+    saved = tmp_path / "cache" / "visitors.json"
+    saved.parent.mkdir(parents=True)
+    saved.write_text(
+        '[{"source": "other/gone", "ref": "HEAD", "last_opened": 1.0},'
+        ' {"source": "owner/lite-rag", "ref": "HEAD", "last_opened": 2.0}]'
+    )
+    code, output = serve_check(tmp_path, static, SERVED + "\n[open]\nenabled = true\n")
+    assert code == 0, output
+    assert saved.read_text().strip() == "[]"
+
+
 def test_serve_refuses_without_public_origin(
     tmp_path: Path, static: Path, remote_env: object, monkeypatch: pytest.MonkeyPatch
 ) -> None:

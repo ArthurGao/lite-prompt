@@ -19,6 +19,17 @@ source = "ArthurGao/lite-rag"   # owner/repo on GitHub; lower-cased into one can
 # [[repos]]
 # source = "ArthurGao/lite-mem"
 
+# Visitors open any public GitHub repo from the page (design §19). Off by default. Their clones
+# run without any credential (LITE_PROMPT_GITHUB_TOKEN is never used for them, so a private repo
+# is "not found"), get no model review and no timed refresh, and are kept in the cache dir
+# (visitors.json lists them across restarts). The values below are the defaults.
+# [open]
+# enabled = true
+# clone_timeout_s = 120         # a clone taking longer is stopped and removed (504)
+# max_clone_mb = 300            # a blobless clone larger on disk is removed (413)
+# max_repos = 20                # visitor clones kept; the least recently opened one goes first
+# opens_per_ip_per_hour = 10    # per client address (the last X-Forwarded-For entry Caddy sets)
+
 # Model review of uncertain prompts in code (design §18.3): strings whose static score sits
 # between the bands go to a model through lite-model's role `prompt.review`. Only indexing a new
 # snapshot (new commits) asks for a review, never a visitor; verdicts are cached for ever under

@@ -14,13 +14,14 @@ import logging
 import os
 import re
 import shutil
+import stat
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
-from lite_prompt.errors import FetchFailed, GitError, SourceError
+from lite_prompt.errors import FetchFailed, GitError, RepoTooLarge, SourceError
 from lite_prompt.git import Git
 from lite_prompt.redact import redact
 
@@ -31,6 +32,9 @@ PREFIX = GITHUB + "/"
 _SOURCE = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})/[A-Za-z0-9._-]{1,100}")
 _REF = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/-]*")
 NETWORK_TIMEOUT = 300.0  # clone and fetch (design §8.6)
+MB = 1024 * 1024
+AUTH_FAILED = "authentication failed"  # fixed messages of a failed clone or fetch (design §12)
+NO_ACCESS = "repository not found or no access"
 STAMP = "lite-prompt-fetched"  # in the clone's .git: touched after each clone / fetch that worked
 # A shell function git runs for `credential.helper`; it prints the token only for `get`, reading
 # it from the environment, so the token is never part of any argument or config value.
@@ -38,6 +42,23 @@ HELPER = (
     '!f() { test "$1" = get || return 0; '
     "printf 'username=x-access-token\\npassword=%s\\n' \"$LITE_PROMPT_GITHUB_TOKEN\"; }; f"
 )
+
+
+# A visitor's repo is reached with no credential at all (design §19.2), so a private repo is
+# simply not found: no system or global git config, so no credential helper, askpass, URL
+# rewrite or extra header from them (on macOS the system config names the keychain helper,
+# which answers for github.com); no askpass program from the environment (an empty GIT_ASKPASS
+# also stops git falling back to SSH_ASKPASS); HOME where no .netrc can be (git's HTTP transport
+# reads ~/.netrc). The clone's own .git/config is lite-prompt's; GIT_TERMINAL_PROMPT=0, the
+# token's absence and the dropped GIT_CONFIG_COUNT / _PARAMETERS come from git.py's base
+# environment.
+ANONYMOUS_ENV = {
+    "GIT_CONFIG_NOSYSTEM": "1",
+    "GIT_CONFIG_GLOBAL": os.devnull,
+    "HOME": os.devnull,
+    "GIT_ASKPASS": "",
+    "SSH_ASKPASS": "",
+}
 
 
 @dataclass(frozen=True)
@@ -99,11 +120,14 @@ class GitHubSettings:
     """Read from the environment at start, never from a request (design §13.3).
 
     `base` is `LITE_PROMPT_GITHUB_BASE` (tests: a `file://` directory of bare repos), which also
-    widens the allowed transports to `file`; `token` is `LITE_PROMPT_GITHUB_TOKEN`."""
+    widens the allowed transports to `file`; `token` is `LITE_PROMPT_GITHUB_TOKEN`.
+    `anonymous`: the settings of a repo a visitor opened (design §19.2): no token, and no
+    credential from anywhere else either (see `env`)."""
 
     cache_dir: Path
     base: str = GITHUB
     token: str = field(default="", repr=False)
+    anonymous: bool = False
 
     @classmethod
     def from_env(cls) -> "GitHubSettings":
@@ -121,10 +145,16 @@ class GitHubSettings:
     def clone_url(self, source: GitHubSource) -> str:
         return f"{self.base}/{source.owner}/{source.repo}.git"
 
+    def public(self) -> "GitHubSettings":
+        """These settings for a visitor's repo: anonymous, the token dropped."""
+        return replace(self, token="", anonymous=True)
+
     def env(self) -> dict[str, str]:
         """Added to every git call in a cache clone (reads too: a partial clone fetches blobs
         on demand, with the same transports and credentials)."""
         env = {"GIT_ALLOW_PROTOCOL": "https" if self.base == GITHUB else "https:file"}
+        if self.anonymous:
+            return env | ANONYMOUS_ENV
         if self.token:
             env |= {
                 "LITE_PROMPT_GITHUB_TOKEN": self.token,
@@ -155,13 +185,13 @@ def fetch_error_message(stderr: str) -> str:
     """The fixed message the API shows for a failed clone or fetch (design §12)."""
     text = stderr.lower()
     if "authentication failed" in text or "invalid username or" in text or " 403" in text:
-        return "authentication failed"
+        return AUTH_FAILED
     if (
         "not found" in text
         or "could not read username" in text
         or "does not appear to be a git repository" in text
     ):
-        return "repository not found or no access"
+        return NO_ACCESS
     if any(
         s in text
         for s in (
@@ -175,6 +205,13 @@ def fetch_error_message(stderr: str) -> str:
     ):
         return "network unreachable"
     return "fetch failed"
+
+
+def remove_clone(path: Path) -> None:
+    """Delete a cache clone, under its lock so no clone or fetch of it runs meanwhile. The lock
+    file stays: removing it could let two holders lock two different files."""
+    with repo_lock(path):
+        shutil.rmtree(path, ignore_errors=True)
 
 
 @contextmanager
@@ -201,15 +238,23 @@ def _stamp(path: Path) -> None:
     (path / ".git" / STAMP).touch()
 
 
-def _network_git(settings: GitHubSettings, cwd: Path, executable: str) -> Git:
+def _network_git(
+    settings: GitHubSettings, cwd: Path, executable: str, timeout: float = NETWORK_TIMEOUT
+) -> Git:
     # LC_ALL=C: the error mapping reads git's English messages
     env = settings.env() | {"LC_ALL": "C", "LANGUAGE": ""}
-    return Git(cwd, executable=executable, timeout=NETWORK_TIMEOUT, env=env)
+    return Git(cwd, executable=executable, timeout=timeout, env=env)
 
 
-def _network(settings: GitHubSettings, source: GitHubSource, git: Git, *args: str) -> None:
+def _network(
+    settings: GitHubSettings,
+    source: GitHubSource,
+    git: Git,
+    *args: str,
+    watch: Callable[[], None] | None = None,
+) -> None:
     try:
-        git.run(*args)
+        git.run(*args, watch=watch)
     except GitError as exc:
         if exc.status != 500:  # a timeout keeps its own status (504)
             raise
@@ -217,16 +262,48 @@ def _network(settings: GitHubSettings, source: GitHubSource, git: Git, *args: st
         raise FetchFailed(fetch_error_message(exc.stderr)) from None
 
 
-def clone(settings: GitHubSettings, source: GitHubSource, path: Path, *, executable: str) -> bool:
+def disk_usage(path: Path) -> int:
+    """Bytes of every regular file under `path` (symlinks not followed)."""
+    total = 0
+    for top, _, files in os.walk(path):
+        for name in files:
+            try:
+                info = os.lstat(os.path.join(top, name))
+            except OSError:
+                continue
+            if stat.S_ISREG(info.st_mode):
+                total += info.st_size
+    return total
+
+
+def clone(
+    settings: GitHubSettings,
+    source: GitHubSource,
+    path: Path,
+    *,
+    executable: str,
+    timeout: float = NETWORK_TIMEOUT,
+    max_bytes: int | None = None,
+) -> bool:
     """Clone into `path` unless it exists (another caller may have cloned it while this one
     waited for the lock); True when this call cloned. A partial clone lands in a temporary
-    directory first, so `path` only ever holds a complete clone."""
+    directory first, so `path` only ever holds a complete clone. `max_bytes`: a clone larger on
+    disk is removed and RepoTooLarge raised (design §19.2) — watched while git writes, so a
+    huge repo is stopped before it fills the disk; a timeout removes it too."""
     with repo_lock(path):
         if path.exists():
             return False
         partial = path.parent / f".{path.name}.partial"
         shutil.rmtree(partial, ignore_errors=True)
-        git = _network_git(settings, path.parent, executable)
+        git = _network_git(settings, path.parent, executable, timeout)
+
+        def check_size() -> None:
+            if max_bytes is not None and disk_usage(partial) > max_bytes:
+                raise RepoTooLarge(
+                    f"this repository is over the {max_bytes // MB} MB limit for repositories "
+                    "opened here"
+                )
+
         try:
             _network(
                 settings,
@@ -239,7 +316,9 @@ def clone(settings: GitHubSettings, source: GitHubSource, path: Path, *, executa
                 "--",
                 settings.clone_url(source),
                 str(partial),
+                watch=check_size if max_bytes is not None else None,
             )
+            check_size()  # a clone quicker than one watch interval
             _stamp(partial)
             partial.rename(path)
         finally:
@@ -255,16 +334,37 @@ def fetch(
     *,
     executable: str,
     min_age: float = 0.0,
+    timeout: float = NETWORK_TIMEOUT,
+    max_bytes: int | None = None,
 ) -> bool:
     """`fetch --prune origin` + `remote set-head origin --auto`, unless the last one that worked
     is younger than `min_age` seconds (checked under the lock, so a waiter does not repeat the
-    fetch it waited for); True when this call fetched."""
+    fetch it waited for); True when this call fetched. `max_bytes`: the clone growing past it
+    on disk stops the fetch with RepoTooLarge (a visitor repo, design §19.2; Codex P8)."""
     with repo_lock(path):
         fetched = last_fetch(path)
         if fetched is not None and time.time() - fetched < min_age:
             return False
-        git = _network_git(settings, path, executable)
-        _network(settings, source, git, "fetch", "--quiet", "--prune", "origin")
+        git = _network_git(settings, path, executable, timeout)
+
+        def check_size() -> None:
+            if max_bytes is not None and disk_usage(path) > max_bytes:
+                raise RepoTooLarge(
+                    f"this repository is over the {max_bytes // MB} MB limit for repositories "
+                    "opened here"
+                )
+
+        _network(
+            settings,
+            source,
+            git,
+            "fetch",
+            "--quiet",
+            "--prune",
+            "origin",
+            watch=check_size if max_bytes is not None else None,
+        )
+        check_size()
         _network(settings, source, git, "remote", "set-head", "origin", "--auto")
         _stamp(path)
         log.info("fetched %s", source.canonical)

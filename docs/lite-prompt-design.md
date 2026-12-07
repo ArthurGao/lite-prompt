@@ -670,6 +670,22 @@ messages) that are not listed; `[code] include = ["src/**"]` keeps its own gener
 
 Checks: backend ruff, format, mypy clean, 649 passed, openapi current; frontend typecheck, lint, 163 passed, build.
 
+#### P8 — 2026-12-07, visitors open any public GitHub repo
+
+Contracts first (`/api/info`, `POST /api/repos`, `pinned`, the P8 errors, `[open]`), then two subagents in their own
+worktrees: the backend (visitors, anonymous clones, limits, eviction, `visitors.json`, scan cap, no review / refresh
+for visitor repos; 34 mutations caught; its Codex review: fixed — the size checked only after cloning, unbounded
+waiters, NaN timestamps) and the home page (open box, pending and error states, pinned and "Recently opened" lists,
+e2e opening a second fixture repo; 13 mutations caught; Codex: nothing). Codex on the merged stage diff: three
+findings, all fixed red → green and mutation-checked — `ls-tree` output held whole before the 5 000-file cap (now
+read up to 64 MB), a stale visitor clone's fetch not size-capped (now watched; over the limit the repo is removed),
+the rate limiter's address table unbounded (now capped). Accepted, with the owner's moderate limits: scan bytes
+bounded by file count, not bytes (§19.5). Found on the way: the subagent's control experiment showed macOS's system
+git config answering github.com with the keychain credential unless `GIT_CONFIG_NOSYSTEM=1` — visitor clones set it.
+
+Checks: backend ruff, format, mypy clean, 690 passed, openapi current; frontend typecheck, lint, 191 passed, build;
+e2e 5 passed.
+
 
 
 - **2026-12-07, builder check (subagent) of the first draft**: `--follow` misbehaves on merges; Jinja's
@@ -1010,3 +1026,19 @@ to the repo page. The repo page is unchanged.
 | Stage | Scope | Acceptance |
 | --- | --- | --- |
 | **P8** | `GET /api/info`, `POST /api/repos` (both modes), `pinned`, `[open]` limits, visitor list and eviction, scan cap, no review / refresh for visitor repos; home page open box and lists | clone tests against local bare repos (`LITE_PROMPT_GITHUB_BASE`): public open works, a "private" (credentials required) repo → 404 with no token in the request, size cap → 413 and directory removed, timeout → 504 and removed, eviction keeps pinned and in-use repos, per-IP limit 429 then allowed after an hour (clock injected), busy 429, visitor repos absent from the review pass and the timed refresh; `X-Forwarded-For` ignored without the proxy secret; e2e: open from the home page, land on the repo, see it in "Recently opened" |
+
+### 19.5 As built in P8 (2026-12-07)
+
+- Anonymous visitor clones: `GitHubSettings.public()` runs clone, fetch and lazy blob reads with no token, no system
+  or global git config (`GIT_CONFIG_NOSYSTEM`, which on macOS otherwise brings the keychain credential helper),
+  `HOME=/dev/null` (no `.netrc`) and an empty `GIT_ASKPASS`.
+- Every git call runs in its own process group; a timeout stops the group. The size is **watched while git writes**
+  (every 0.25 s) during the clone and during a later fetch of a stale visitor clone; past `max_clone_mb` the clone is
+  removed (413). `ls-tree` output is read up to 64 MB (about 600 000 entries); a bigger tree is 413 before it is held.
+- Busy: another repo's open while a clone runs → 429; the same repo waits, at most 2 waiters. Rate limit: every POST
+  with a well-formed source counts (whatever follows); a refused one does not; the table of addresses is bounded.
+- Eviction runs after a successful clone (404 probes never evict), skips pinned, held (being read) and just-opened
+  repos; a hold count covers every read.
+- Accepted (owner: a demo, moderate limits): the blob bytes fetched to scan a visitor repo are bounded by count
+  (5 000 files, ≤ 1 MB each read), not by bytes; an empty lock file per repo name tried stays in the cache.
+

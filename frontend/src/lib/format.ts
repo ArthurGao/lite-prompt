@@ -57,6 +57,18 @@ function plural(n: number, word: string): string {
   return `${n} ${word}${n === 1 ? '' : 's'}`
 }
 
+/** "2 minutes", "1 minute"; seconds when not whole minutes ("90 seconds"). */
+export function duration(seconds: number): string {
+  const m = seconds / 60
+  return Number.isInteger(m) ? plural(m, 'minute') : plural(seconds, 'second')
+}
+
+/** "2 min"; "90 s" when not whole minutes. */
+export function shortDuration(seconds: number): string {
+  const m = seconds / 60
+  return Number.isInteger(m) ? `${m} min` : `${seconds} s`
+}
+
 /** "+1 line · −2 lines · 4 changed", zero parts left out; "no line changes" when all are zero. */
 export function linesSummary(summary: DiffSummary): string {
   const parts: string[] = []
