@@ -398,3 +398,21 @@ def test_a_tag_pair_is_still_found_after_unclosed_tags() -> None:
     text = "<x> <y> You are a reviewer. <source>{doc}</source> Answer in one line."
     got = score(cand(text, name="systemPrompt"))
     assert any(r.startswith("shape: ") and "'<tags>'" in r for r in got.reasons), got.reasons
+
+
+def test_an_exit_message_is_not_a_prompt() -> None:
+    """Found on anthropic-quickstarts (2026-12-07): `raise SystemExit("... must ... Never ...")`
+    scored 0.75 — "system" in the exception's name counted as a system-message sink."""
+    text = "Set ANTHROPIC_API_KEY first. Never commit it; you must create a key in the console."
+    got = score(cand(text, sink="SystemExit", symbol="app.cli.cmd_environment.SystemExit"))
+    assert got.value < DROP_BELOW, got
+    assert "negative: exception message" in got.reasons
+    assert not any(r.startswith("sink:") for r in got.reasons)
+
+
+@pytest.mark.parametrize(
+    "sink", ["new SystemChatMessage", "ChatMessage.CreateSystemMessage", "history.AddSystemMessage"]
+)
+def test_system_message_constructors_still_count_as_a_system_sink(sink: str) -> None:
+    got = score(cand(SYSTEM, sink=sink))
+    assert any(r.startswith("sink:") for r in got.reasons), got.reasons

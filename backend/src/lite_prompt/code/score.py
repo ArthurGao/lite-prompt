@@ -51,6 +51,8 @@ _STRONG_KEYWORDS = frozenset(
     """system system_prompt systemprompt system_message systemmessage system_instruction
     systeminstruction instructions instruction prompt preamble""".split()
 )
+# a system-message constructor or adder, not any "system" (`SystemExit` is an exception)
+_SYSTEM_MESSAGE = re.compile(r"system(?:chat)?message", re.IGNORECASE)
 _LOG_METHODS = frozenset(
     """log logerror logwarning loginformation logdebug logtrace logcritical error warn warning
     info debug exception critical fatal trace print printf println writeline write""".split()
@@ -117,7 +119,7 @@ def score(c: Candidate) -> Scored:
     keyword = (c.keyword or "").lower()
     # a system-message constructor (CreateSystemMessage, SystemChatMessage) says where the text goes
     # as plainly as a `system=` keyword does
-    strong = keyword in _STRONG_KEYWORDS or "system" in method.lower()
+    strong = keyword in _STRONG_KEYWORDS or bool(_SYSTEM_MESSAGE.search(method))
     sunk = method in _LLM_METHODS or (method == "create" and receiver in _CREATE_ON)
     if sunk:
         points += SINK_POINTS + (KEYWORD_POINTS if strong else 0)
@@ -237,7 +239,7 @@ def _negatives(
         kinds.append("JSON")
     if method in _LOG_METHODS or receiver in ("console", "logger", "log", "_logger"):
         kinds.append("log message")
-    elif method.endswith(("exception", "error")) and method not in _LLM_METHODS:
+    elif method.lower().endswith(("exception", "error", "exit")) and method not in _LLM_METHODS:
         kinds.append("exception message")
     if not prompt_like and _UI_NAME.search(name):
         kinds.append("UI copy")

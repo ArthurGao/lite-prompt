@@ -245,7 +245,10 @@ class Repos:
         with self._hold(opened.repo_id, registered=not network) as known:
             if network:
                 try:
-                    self._clone_or_fetch(settings, source, path, timeout, max_bytes)
+                    # a clone not registered as a visitor repo may have been made with credentials:
+                    # checked anonymously now, however fresh (security review P8)
+                    stale = STALE_ON_OPEN if known is not None else 0.0
+                    self._clone_or_fetch(settings, source, path, timeout, max_bytes, stale)
                 except (RepoTooLarge, RepoUnavailable):
                     # grew past the limit (Codex P8), or refused to an anonymous fetch (security
                     # review P8): the clone goes, registered or only left on disk
@@ -267,7 +270,9 @@ class Repos:
         path: Path,
         timeout: float,
         max_bytes: int,
+        stale: float = STALE_ON_OPEN,
     ) -> None:
+        """Clone anonymously, or fetch an existing clone older than `stale` seconds."""
         try:
             cloned = github.clone(
                 settings,
@@ -291,7 +296,7 @@ class Repos:
                 source,
                 path,
                 executable=self._git_executable,
-                min_age=STALE_ON_OPEN,
+                min_age=stale,
                 timeout=timeout,
                 max_bytes=max_bytes,
             )

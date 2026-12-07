@@ -64,6 +64,24 @@ def test_selects_by_include_exclude_extension_and_mode() -> None:
     ]
 
 
+def test_defaults_find_dotnet_prompt_files() -> None:
+    """.NET conventions (2026-12-07): `Prompts/` with a capital P, Microsoft Prompty files anywhere,
+    and Semantic Kernel's `skprompt.txt` plugin prompts — found without a `.lite-prompt.toml`."""
+    entries = [
+        entry("src/PPMai.Service/Prompts/ppm/steps.md"),
+        entry("src/PPMai.Service/Prompts/PromptTemplates.cs"),  # code: the scanner's, not a file
+        entry("src/Agents/review.prompty"),
+        entry("src/Plugins/Writer/Summarize/skprompt.txt"),
+        entry("src/Plugins/Writer/Summarize/config.json"),  # SK's settings, not the prompt
+        entry("docs/notes.txt"),
+    ]
+    assert [p.path for p in select_prompts(entries, DEFAULTS)] == [
+        "src/Agents/review.prompty",
+        "src/PPMai.Service/Prompts/ppm/steps.md",
+        "src/Plugins/Writer/Summarize/skprompt.txt",
+    ]
+
+
 def test_select_carries_blob() -> None:
     [prompt] = select_prompts([entry("prompts/a.md")], DEFAULTS)
     assert prompt.blob == BLOB
@@ -78,7 +96,8 @@ def test_custom_rules() -> None:
 
 
 def test_defaults_match_design() -> None:
-    assert DEFAULTS.include == ["**/prompts/**"]
+    # design §7 (2026-12-07: .NET conventions added)
+    assert DEFAULTS.include == ["**/prompts/**", "**/Prompts/**", "**/*.prompty", "**/skprompt.txt"]
     assert DEFAULTS.exclude == ["**/.venv/**", "**/node_modules/**", "**/__pycache__/**"]
     assert ".py" not in DEFAULTS.extensions
     assert DEFAULTS.extensions[:2] == [".j2", ".jinja"]

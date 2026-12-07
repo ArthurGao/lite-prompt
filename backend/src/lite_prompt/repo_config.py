@@ -73,7 +73,9 @@ class CodeConfig(BaseModel):
 class RepoConfig(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
-    include: Patterns = ["**/prompts/**"]
+    # .NET conventions too (2026-12-07): `Prompts/`, Microsoft Prompty files, Semantic Kernel's
+    # plugin prompts; globs are case-sensitive, as git paths are
+    include: Patterns = ["**/prompts/**", "**/Prompts/**", "**/*.prompty", "**/skprompt.txt"]
     exclude: Patterns = ["**/.venv/**", "**/node_modules/**", "**/__pycache__/**"]
     extensions: Patterns = [
         ".j2",
@@ -89,6 +91,7 @@ class RepoConfig(BaseModel):
         ".json",
         ".toml",
         ".xml",
+        ".prompty",
     ]
     tag_pattern: Pattern = "v*"
     code: CodeConfig = CodeConfig()

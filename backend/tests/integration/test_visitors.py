@@ -830,3 +830,20 @@ def test_refreshing_a_visitor_repo_keeps_its_size_limit(tmp_path: Path, remote: 
     r = site.client.post(f"/api/repos/{repo_id}/refresh", headers=WRITE)
     assert (r.status_code, r.json()["error"]["code"]) == (413, "repo_too_large")
     assert not clone.exists()
+
+
+def test_an_unregistered_clone_is_checked_anonymously_however_fresh(
+    tmp_path: Path, remote: object
+) -> None:
+    """Security review P8 (follow-up): a clone on disk that is not a registered visitor repo (left
+    by a credentialed run, or a removed config entry) is fetched anonymously before a visitor
+    sees it, even when it is younger than 10 minutes."""
+    public_repo(tmp_path, "other", "left")
+    first = Site(tmp_path)
+    assert first.open("other/left").status_code == 200
+    clone = clone_dir(tmp_path, "other", "left")
+    (tmp_path / "cache" / "visitors.json").unlink()  # the next run does not know this clone
+    shutil.rmtree(tmp_path / "remotes" / "other" / "left.git")  # now private, or deleted
+    r = Site(tmp_path).open("other/left")  # fresh: fetched a moment ago
+    assert (r.status_code, r.json()["error"]["code"]) == (404, "repo_unavailable")
+    assert not clone.exists()

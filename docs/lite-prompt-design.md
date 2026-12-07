@@ -182,14 +182,16 @@ missing blobs are fetched in one request first (§18.7).
 Defaults:
 
 ```toml
-include = ["**/prompts/**"]
+include = ["**/prompts/**", "**/Prompts/**", "**/*.prompty", "**/skprompt.txt"]
 exclude = ["**/.venv/**", "**/node_modules/**", "**/__pycache__/**"]
 extensions = [".j2", ".jinja", ".jinja2", ".md", ".markdown", ".txt", ".prompt", ".tmpl",
-              ".yaml", ".yml", ".json", ".toml", ".xml"]
+              ".yaml", ".yml", ".json", ".toml", ".xml", ".prompty"]
 tag_pattern = "v*"
 ```
 
-The extension list keeps `prompts/__init__.py` (lite-rag's filter code) out by default. A repo overrides any key
+The extension list keeps `prompts/__init__.py` (lite-rag's filter code) out by default. `Prompts/`, `*.prompty`
+(Microsoft Prompty) and `skprompt.txt` (Semantic Kernel plugins) were added on 2026-12-07 so a .NET repo needs no
+config (globs are case-sensitive). A repo overrides any key
 in `.lite-prompt.toml` at its root, read **at the ref sha** (`git cat-file`, never the working tree); the CLI may
 override for a local source (`--include`, `--exclude`, `--tag-pattern`; CLI wins). For lite-cache:
 `include = ["src/lite_cache/verifier_prompt_*.txt"]`. A config that fails validation is reported on the page
@@ -690,6 +692,13 @@ After the commit, a security review of it: fixed (red → green, mutation-checke
 anonymous fetch is refused (deleted, made private, or a clone left from a credentialed run) showed the cached clone;
 now 404 and the clone removed; the page's refresh of a visitor repo was not size-capped; now it is, and over the
 limit (or refused) the repo is removed. Acknowledged, not changed: on-demand blob reads are bounded by count (§19.5).
+
+Follow-ups the same day (tests red first, mutation-checked): a clone on disk that is not a registered visitor repo is
+fetched anonymously however fresh, before a visitor sees it (security review); `raise SystemExit("…")` on
+anthropic-quickstarts scored 0.75 — "system" anywhere in a callee's name counted as a system-message sink, now only
+`…System(Chat)Message…` does, and `…Exit` joins `…Exception` / `…Error` as an exception message; the default
+discovery rules find .NET prompt files (`Prompts/`, `*.prompty`, `skprompt.txt`, §7). `.resx` stays out by default
+(mostly UI strings; a repo can include it).
 
 
 
