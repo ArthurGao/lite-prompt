@@ -90,6 +90,7 @@ class Visitors:
         self.clock = clock
         self.limiter = RateLimiter(config.opens_per_ip_per_hour, clock=clock)
         self.path = repos.github_settings.cache_dir / VISITORS_FILE
+        repos.visitor_max_bytes = config.max_clone_mb * MB
         self._slot: str | None = None  # the canonical source being cloned
         self._slot_free = threading.Condition()
         self.waiting = 0  # opens waiting for the running clone (of their own repo)

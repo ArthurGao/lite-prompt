@@ -788,3 +788,45 @@ def test_the_rate_limiter_remembers_a_bounded_number_of_addresses(
     for n in range(500):
         limiter.hit(f"198.51.100.{n}")
     assert len(limiter._hits) <= 50
+
+
+# --- security review of the P8 commit -------------------------------------------------------------
+
+
+def test_a_visitor_never_sees_a_cached_clone_the_remote_no_longer_serves(
+    tmp_path: Path, remote: object
+) -> None:
+    """Security review P8 (High): a clone in the cache (made with credentials, or of a repo since
+    made private or deleted) is not shown when the anonymous fetch is refused: 404 and removed."""
+    public_repo(tmp_path, "other", "gone")
+    site = Site(tmp_path)
+    assert site.open("other/gone").status_code == 200
+    clone = clone_dir(tmp_path, "other", "gone")
+    shutil.rmtree(tmp_path / "remotes" / "other" / "gone.git")  # now private, or deleted
+    age(clone, 3600)
+    r = site.open("other/gone")
+    assert (r.status_code, r.json()["error"]["code"]) == (404, "repo_unavailable")
+    assert not clone.exists()
+    assert ("github.com/other/gone", False) not in site.listed()
+
+
+def test_refreshing_a_visitor_repo_keeps_its_size_limit(tmp_path: Path, remote: object) -> None:
+    """Security review P8 (Medium): the page's refresh of a visitor repo is size-capped as its
+    open is; over the limit the repo is removed."""
+    public_repo(tmp_path, "other", "grows")
+    exe = fake_git(
+        tmp_path,
+        "fetchgrow",
+        'case "$*" in *" fetch "*)\n'
+        '  git "$@"; dd if=/dev/zero of=.git/filler bs=1024 count=2048 2>/dev/null; exit 0;;\n'
+        "esac\n"
+        'exec git "$@"',
+    )
+    config = OpenConfig.model_construct(enabled=True, clone_timeout_s=20, max_clone_mb=1)
+    site = Site(tmp_path, git=exe, open_config=config)
+    repo_id = site.open("other/grows").json()["repo_id"]
+    clone = clone_dir(tmp_path, "other", "grows")
+    age(clone, 3600)
+    r = site.client.post(f"/api/repos/{repo_id}/refresh", headers=WRITE)
+    assert (r.status_code, r.json()["error"]["code"]) == (413, "repo_too_large")
+    assert not clone.exists()

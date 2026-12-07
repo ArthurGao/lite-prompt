@@ -686,6 +686,11 @@ git config answering github.com with the keychain credential unless `GIT_CONFIG_
 Checks: backend ruff, format, mypy clean, 690 passed, openapi current; frontend typecheck, lint, 191 passed, build;
 e2e 5 passed.
 
+After the commit, a security review of it: fixed (red → green, mutation-checked) — a visitor open of a repo whose
+anonymous fetch is refused (deleted, made private, or a clone left from a credentialed run) showed the cached clone;
+now 404 and the clone removed; the page's refresh of a visitor repo was not size-capped; now it is, and over the
+limit (or refused) the repo is removed. Acknowledged, not changed: on-demand blob reads are bounded by count (§19.5).
+
 
 
 - **2026-12-07, builder check (subagent) of the first draft**: `--follow` misbehaves on merges; Jinja's

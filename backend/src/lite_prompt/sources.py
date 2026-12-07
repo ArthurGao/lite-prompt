@@ -98,6 +98,8 @@ class Repos:
         self._lock = threading.Lock()
         # requests and opens using a repo right now; a visitor repo is removed only at zero
         self._holds: Counter[str] = Counter()
+        # the size limit of a visitor repo's fetches (design §19.2), set by Visitors in served mode
+        self.visitor_max_bytes: int | None = None
         self._removing: set[str] = set()  # unregistered, its directory being deleted
 
     @property
@@ -244,8 +246,10 @@ class Repos:
             if network:
                 try:
                     self._clone_or_fetch(settings, source, path, timeout, max_bytes)
-                except RepoTooLarge:
-                    if known is not None:  # an open visitor repo that grew: it goes (Codex P8)
+                except (RepoTooLarge, RepoUnavailable):
+                    # grew past the limit (Codex P8), or refused to an anonymous fetch (security
+                    # review P8): the clone goes, registered or only left on disk
+                    if known is None or not known.pinned:
                         self._unregister(opened.repo_id)
                         github.remove_clone(path)
                     raise
@@ -292,6 +296,12 @@ class Repos:
                 max_bytes=max_bytes,
             )
         except (FetchFailed, GitTimeout) as exc:
+            if isinstance(exc, FetchFailed) and exc.public() in (
+                github.NO_ACCESS,
+                github.AUTH_FAILED,
+            ):
+                # anonymously refused: never show what the cache holds (security review P8)
+                raise RepoUnavailable(UNAVAILABLE) from None
             log.warning("showing the cached clone of %s: %s", source.canonical, exc.public())
 
     def restore_visitor(self, source: GitHubSource, ref: str, opened_at: float) -> bool:
@@ -384,13 +394,29 @@ class Repos:
         with self._hold(repo_id):
             opened = self._get(repo_id)
             if opened.remote is not None:
-                github.fetch(
-                    self._settings(opened),
-                    opened.remote,
-                    opened.root,
-                    executable=self._git_executable,
-                    min_age=REFRESH_EVERY,
-                )
+                try:
+                    github.fetch(
+                        self._settings(opened),
+                        opened.remote,
+                        opened.root,
+                        executable=self._git_executable,
+                        min_age=REFRESH_EVERY,
+                        max_bytes=None if opened.pinned else self.visitor_max_bytes,
+                    )
+                except (RepoTooLarge, FetchFailed) as exc:
+                    # a visitor repo keeps its open's rules (security review P8): over the limit,
+                    # or anonymously refused, it is removed
+                    refused = isinstance(exc, FetchFailed) and exc.public() in (
+                        github.NO_ACCESS,
+                        github.AUTH_FAILED,
+                    )
+                    if opened.pinned or not (refused or isinstance(exc, RepoTooLarge)):
+                        raise
+                    self._unregister(repo_id)
+                    github.remove_clone(opened.root)
+                    if refused:
+                        raise RepoUnavailable(UNAVAILABLE) from None
+                    raise
             return self._detail(opened)
 
     def github_ids(self) -> list[str]:
