@@ -7,40 +7,32 @@
  * Look: A · Console (design §14) — lite-eval Viewer's tokens (lite-eval/DESIGN.md). Colour does
  * status work only. Diffs use lite-eval's worse / better pair, the Okabe-Ito orange / blue that
  * survives colour blindness: deletions orange, insertions blue, never red / green. The fonts ship
- * in the build, so the page needs no network.
+ * in the build, so the page needs no network. Light only (owner, 2026-12-07): no dark palette.
  */
 :root {
-  color-scheme: light dark;
-  --canvas: light-dark(#eef1f4, #0f1215);
-  --surface: light-dark(#fbfcfd, #15181c);
-  --raised: light-dark(#ffffff, #1b1f24);
-  --ink: light-dark(#111827, #e6e9ee);
-  --ink-2: light-dark(#4b5563, #b6bdc8);
-  --muted: light-dark(#6b7280, #8b94a3);
-  --rule: light-dark(#e3e7ec, #262b32);
-  --rule-strong: light-dark(#c9d0d8, #353c45);
-  --select: light-dark(#e3e8f0, #252c37);
-  --hover: light-dark(#f1f4f7, #1d2228);
-  --focus: light-dark(#3d4f7a, #8ea6d6);
-  --del-mark: light-dark(#c4560a, #d46a28);
-  --del-text: light-dark(#a8470a, #ee9a63);
-  --del-line: light-dark(#fbeee5, #2b1d14);
-  --del-word: light-dark(#f6d2b8, #5a3218);
-  --ins-mark: light-dark(#2a6fd0, #4d8fe6);
-  --ins-text: light-dark(#1f5cb0, #7db0f0);
-  --ins-line: light-dark(#e8f0fb, #14223a);
-  --ins-word: light-dark(#c9dcf7, #1f3a66);
-  --warn-mark: light-dark(#b7791f, #e0b04a);
-  --warn-text: light-dark(#8a5a12, #e8c06a);
-  --warn-wash: light-dark(#fbf3e2, #2a2312);
-}
-
-:root[data-theme='light'] {
   color-scheme: light;
-}
-
-:root[data-theme='dark'] {
-  color-scheme: dark;
+  --canvas: #eef1f4;
+  --surface: #fbfcfd;
+  --raised: #ffffff;
+  --ink: #111827;
+  --ink-2: #4b5563;
+  --muted: #6b7280;
+  --rule: #e3e7ec;
+  --rule-strong: #c9d0d8;
+  --select: #e3e8f0;
+  --hover: #f1f4f7;
+  --focus: #3d4f7a;
+  --del-mark: #c4560a;
+  --del-text: #a8470a;
+  --del-line: #fbeee5;
+  --del-word: #f6d2b8;
+  --ins-mark: #2a6fd0;
+  --ins-text: #1f5cb0;
+  --ins-line: #e8f0fb;
+  --ins-word: #c9dcf7;
+  --warn-mark: #b7791f;
+  --warn-text: #8a5a12;
+  --warn-wash: #fbf3e2;
 }
 
 @theme inline {
